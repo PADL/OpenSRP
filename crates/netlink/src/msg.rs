@@ -287,8 +287,10 @@ impl<'a> NlMsg<'a> {
             } else {
                 read_u32(self.payload, 4).map_or(NLMSG_HDRLEN, |l| l as usize)
             };
-            let offset = ack_tlv_offset(orig_len).ok_or(Error::Malformed("nlmsgerr length"))?;
-            let tlvs = self.payload.get(offset..).unwrap_or_default();
+            // an echoed length past the payload, or past usize, just has no TLVs
+            let tlvs = ack_tlv_offset(orig_len)
+                .and_then(|offset| self.payload.get(offset..))
+                .unwrap_or_default();
             text = Attrs::new(tlvs)
                 .map_while(Result::ok)
                 .find(|a| a.kind() == NLMSGERR_ATTR_MSG)
