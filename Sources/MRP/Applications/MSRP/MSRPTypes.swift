@@ -435,13 +435,14 @@ func srpPortTcMaxLatency(
   linkSpeedKbps: UInt,
   maxFrameSize: UInt = AVBMaxFrameSize
 ) -> Int {
-  var latency = meanLinkDelayNs
+  var latency = Int64(meanLinkDelayNs)
   if linkSpeedKbps > 0 {
     // one max-size frame time in ns: bytes * 8 bits / (kbps * 1000) s, scaled to ns.
-    // Compute in UInt64: maxFrameSize * 8_000_000 (e.g. 2000 * 8e6 = 1.6e10) overflows a 32-bit
-    // UInt and traps on the armhf target before the divide.
-    let frameTimeNs = Int(UInt64(maxFrameSize) * 8_000_000 / UInt64(linkSpeedKbps))
-    latency += 2 * frameTimeNs // c) store-and-forward + b) one interfering lower-priority frame
+    // Compute in 64 bits: 2000 * 8e6 = 1.6e10 overflows a 32-bit Int/UInt on armhf.
+    let frameTimeNs = Int64(UInt64(maxFrameSize) * 8_000_000 / UInt64(linkSpeedKbps))
+    // c) store-and-forward + b) one interfering lower-priority frame; saturate, don't trap
+    let (sum, overflow) = latency.addingReportingOverflow(2 * frameTimeNs)
+    latency = overflow ? .max : sum
   }
-  return latency
+  return Int(clamping: latency)
 }

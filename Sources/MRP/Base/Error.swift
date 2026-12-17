@@ -27,6 +27,7 @@ enum MRPError: Error, Equatable {
   case invalidContextIdentifier
   case invalidFailureCode
   case invalidLeaveAllEvent
+  case invalidLinkSpeed
   case invalidMSRPDeclarationType
   case invalidParticipantIdentifier
   case invalidSRclassID

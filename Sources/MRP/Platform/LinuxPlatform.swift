@@ -490,7 +490,9 @@ public struct LinuxPort: Port, AVBPort, Sendable, CustomStringConvertible {
     // (negative) value is ptpNotReady, the expected warm-up case the caller treats as provisional.
     let meanLinkDelay = try await _getMeanLinkDelay()
     guard meanLinkDelay >= 0 else { throw MRPError.ptpNotReady }
-    return srpPortTcMaxLatency(meanLinkDelayNs: Int(meanLinkDelay >> 16), linkSpeedKbps: linkSpeed)
+    return srpPortTcMaxLatency(
+      meanLinkDelayNs: Int(clamping: meanLinkDelay >> 16), linkSpeedKbps: linkSpeed
+    )
   }
 
   public var isAsCapable: Bool {

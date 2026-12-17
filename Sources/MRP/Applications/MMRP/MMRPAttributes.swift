@@ -54,7 +54,11 @@ public enum MMRPServiceRequirementValue: UInt8, Value, Equatable, Hashable {
   public func isEqualIdentity(to other: any Value) -> Bool { other.index == index }
 
   public func makeValue(relativeTo index: UInt64) throws -> Self {
-    guard let value = Self(rawValue: rawValue + UInt8(index)) else {
+    // a received NumberOfValues can exceed UInt8: reject it rather than trap (10.8.2.8 d)
+    guard let offset = UInt8(exactly: index),
+          case let (raw, false) = rawValue.addingReportingOverflow(offset),
+          let value = Self(rawValue: raw)
+    else {
       throw MRPError.invalidAttributeValue
     }
     return value
