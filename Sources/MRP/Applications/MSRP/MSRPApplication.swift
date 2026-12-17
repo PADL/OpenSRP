@@ -1412,32 +1412,38 @@ extension MSRPApplication {
     )
   }
 
-  // the lower-importance streams currently reserving on a port that `talker` (about to reserve)
-  // displaces under Avnu §9.1 — they must re-evaluate and declare Failed on their own recompute
+  // the streams reserved or advertised on a port that `talker` (about to reserve) displaces under
+  // Avnu §9.1: those failing, once it reserves, the admission check their own recompute runs
   private func _displacedStreamIDs(
     participant: Participant<MSRPApplication>,
     portState: MSRPPortState<P>,
     talker: any MSRPTalkerValue
   ) -> Set<MSRPStreamID> {
-    let provisional = talker.makeAdvertise(accumulatedLatency: 0)
-    // the streams competing for this egress: those already reserving plus the
-    // unreserved Talker Advertises we currently declare out it. 35.2.1.2
-    // requires an Advertise to be withdrawn and re-declared Talker Failed once
-    // its bandwidth is unavailable, so an unreserved advertise (no reservation
-    // epoch, hence youngest and preempted first) must yield too, not only
-    // reserved ones.
-    let competing = _findReservedTalkers(participant: participant)
-      .union(_declaredAdvertisedTalkers(participant: participant))
-    let candidates = competing
-      .filter { $0.streamID != provisional.streamID }
-      .union([provisional])
-    let admitted = _admittedStreamIDs(
-      port: participant.port, portState: portState, candidates: candidates
+    let port = participant.port
+    let reserving = _candidateTalkers(
+      participant: participant, provisional: talker.makeAdvertise(accumulatedLatency: 0)
     )
-    // competing streams (reserved or advertised) no longer admitted, excluding this talker itself
-    return Set(competing.map(\.streamID))
-      .subtracting(admitted)
-      .subtracting([talker.streamID])
+    let reservingIDs = Set(reserving.map(\.streamID))
+    // 35.2.1.2: an unreserved Advertise also yields once a reservation leaves it no room. A
+    // reserved stream is declared here too (other AccumulatedLatency), so key by stream.
+    let unreserved = Dictionary(
+      _declaredAdvertisedTalkers(participant: participant)
+        .filter { !reservingIDs.contains($0.streamID) }
+        .map { ($0.streamID, $0) },
+      uniquingKeysWith: { first, _ in first }
+    )
+    guard !_talkersFit(
+      port: port, portState: portState, talkers: reserving.union(unreserved.values)
+    ) else { return [] }
+    // the same set as _admissionFailure: the reservations with the candidate stream in it
+    let displacedReserved = reservingIDs
+      .subtracting(_admittedStreamIDs(port: port, portState: portState, candidates: reserving))
+    let displacedUnreserved = unreserved.values.filter {
+      !_admittedStreamIDs(
+        port: port, portState: portState, candidates: reserving.union([$0])
+      ).contains($0.streamID)
+    }.map(\.streamID)
+    return displacedReserved.union(displacedUnreserved).subtracting([talker.streamID])
   }
 
   // the unreserved Talker Advertises we currently declare (applicant) out this
@@ -2129,6 +2135,7 @@ extension MSRPApplication {
     // are not notified) and the per-indication resample, so plan straight
     // from the cache rather than re-query PTP for every port here (35.2.1).
     let isEndStation = await controller?.isEndStation ?? false
+    var displacedBy = [MSRPStreamID: Set<MSRPStreamID>]()
     while !_isShutdown, !_pendingStreams.isEmpty {
       let streamID = _pendingStreams.removeFirst()
       let plan = _makeStreamPlan(streamID, isEndStation: isEndStation)
@@ -2140,9 +2147,12 @@ extension MSRPApplication {
         _receivedNew[streamID] = nil
       }
       // a stream that just reserved may have displaced lower-importance streams (Avnu §9.1);
-      // queue them so they re-evaluate admission and declare Failed (drained in this loop)
+      // queue them so they re-evaluate admission and declare Failed (drained in this loop); at
+      // most once per displacer per drain, so the drain ends whatever the planner returns
       for displaced in plan.displacedStreams where displaced != streamID {
-        _streamDidUpdate(displaced)
+        if displacedBy[streamID, default: []].insert(displaced).inserted {
+          _streamDidUpdate(displaced)
+        }
       }
     }
     _tcDetected.removeAll() // topology-change New marking applied to every re-derived stream
