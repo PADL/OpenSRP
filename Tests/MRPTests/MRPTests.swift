@@ -384,6 +384,17 @@ private func _isVLANDeclared(
   ).contains { $0.isDeclared && ($0.attributeValue as? VLAN)?.vid == vid }
 }
 
+// does MVRP have any attribute (declared or registered) for a VID on a port?
+private func _hasVLANAttribute(
+  _ mvrp: MVRPApplication<MockPort>, vid: UInt16, port: Int
+) async -> Bool {
+  guard let participant = try? await mvrp.findParticipant(port: MockPort(id: port))
+  else { return false }
+  return await participant.findAllAttributes(
+    attributeType: MVRPAttributeType.vid.rawValue, matching: .matchAny
+  ).contains { ($0.attributeValue as? VLAN)?.vid == vid }
+}
+
 // is a VID registered (Registrar IN/LV, incl. Registration Fixed) by MVRP on a port?
 private func _isVLANRegistered(
   _ mvrp: MVRPApplication<MockPort>, vid: UInt16, port: Int
@@ -3670,6 +3681,55 @@ final class MRPTests: XCTestCase {
     let dereg100 = await recorder.vlanDeregister.contains { $0.vlan.vid == 100 }
     XCTAssertFalse(dereg100, "a VID that was never added must not be deregistered on Leave")
     _ = controller
+  }
+
+  // Table 10-3: Lv! for an attribute with no state machine (Applicant VO) is no action, so
+  // Participant.leave on a participant lacking the attribute succeeds without creating one.
+  func testParticipantLeaveLackingAttributeIsNoOp() async throws {
+    let (controller, mvrp, _) = try await _makeMVRP(portIDs: [0])
+    func leave(_ mvrp: isolated MVRPApplication<MockPort>) throws {
+      try mvrp.findParticipant(port: MockPort(id: 0)).leave(
+        attributeType: MVRPAttributeType.vid.rawValue,
+        attributeValue: VLAN(vid: 400),
+        eventSource: .application
+      )
+    }
+    try await leave(mvrp)
+    let created = await _hasVLANAttribute(mvrp, vid: 400, port: 0)
+    XCTAssertFalse(created, "a Leave must not create an attribute")
+    _ = controller
+  }
+
+  // A local Leave request must reach every port that declares the attribute even when one port
+  // lacks it; withdrawing a value no port declares is a silent no-op.
+  func testMVRPLocalLeaveSkipsPortLackingAttribute() async throws {
+    for lacking in 0...3 {
+      let (controller, mvrp, _) = try await _makeMVRP(portIDs: [0, 1, 2, 3])
+      let others = [0, 1, 2, 3].filter { $0 != lacking }
+      try await mvrp.register(vlanMember: VLAN(vid: 300))
+      let declared = await _waitFor {
+        for port in 0...3 {
+          guard await _isVLANDeclared(mvrp, vid: 300, port: port) else { return false }
+        }
+        return true
+      }
+      XCTAssertTrue(declared, "VID 300 must be declared on ports 0-3")
+
+      // withdraw the declaration on one port until the attribute is gone from it entirely
+      try await mvrp.leave(for: MAPBaseSpanningTreeContext, port: MockPort(id: lacking))
+      let gone = await _waitFor { await !_hasVLANAttribute(mvrp, vid: 300, port: lacking) }
+      XCTAssertTrue(gone, "port \(lacking) must no longer have VID 300")
+
+      try await mvrp.deregister(vlanMember: VLAN(vid: 300))
+      for port in others {
+        let withdrawn = await _waitFor { await !_isVLANDeclared(mvrp, vid: 300, port: port) }
+        XCTAssertTrue(withdrawn, "port \(port) must withdraw VID 300 (port \(lacking) lacks it)")
+      }
+
+      // no port declares VID 301: the Leave is a no-op on every port
+      try await mvrp.deregister(vlanMember: VLAN(vid: 301))
+      _ = controller
+    }
   }
 
   // 10.3 d): a port added after a peer registration already exists on another port must be
@@ -9826,6 +9886,38 @@ extension MRPTests {
       "port 1 must withdraw VID 200: a blocked Port's registration is outside the set (10.3 b)"
     )
     _ = controller
+  }
+
+  // 10.3 b): a propagated Leave must reach every other in-set Port even when one of them lacks
+  // the attribute; that Port is skipped, not allowed to abort the rest of the propagation.
+  func testLeavePropagationSkipsPortLackingAttribute() async throws {
+    for lacking in 1...3 {
+      let (controller, mvrp, _) = try await _makeMVRP(portIDs: [0, 1, 2, 3])
+      let others = [1, 2, 3].filter { $0 != lacking }
+      try await _driveMVRP(mvrp, port: 0, vid: 200, event: .JoinIn)
+      let declared = await _waitFor {
+        for port in 1...3 {
+          guard await _isVLANDeclared(mvrp, vid: 200, port: port) else { return false }
+        }
+        return true
+      }
+      XCTAssertTrue(declared, "VID 200 must be declared on ports 1-3")
+
+      // withdraw the declaration on one port until the attribute is gone from it entirely
+      try await mvrp.leave(for: MAPBaseSpanningTreeContext, port: MockPort(id: lacking))
+      let gone = await _waitFor { await !_hasVLANAttribute(mvrp, vid: 200, port: lacking) }
+      XCTAssertTrue(gone, "port \(lacking) must no longer have VID 200")
+
+      // the sole registrant leaves; every other port must withdraw its declaration
+      try await _driveMVRP(mvrp, port: 0, vid: 200, event: .Lv)
+      for port in others {
+        let withdrawn = await _waitFor(timeoutMs: 3000) {
+          await !_isVLANDeclared(mvrp, vid: 200, port: port)
+        }
+        XCTAssertTrue(withdrawn, "port \(port) must withdraw VID 200 (port \(lacking) lacks it)")
+      }
+      _ = controller
+    }
   }
 }
 

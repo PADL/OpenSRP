@@ -910,12 +910,13 @@ public extension Participant {
     attributeValue: some Value,
     eventSource: EventSource
   ) throws {
-    let attribute = try _findOrCreateAttribute(
+    // no state machine is Applicant VO, where Lv! is no action (Table 10-3)
+    guard let attribute = try? _findOrCreateAttribute(
       attributeType: attributeType,
       attributeSubtype: attributeSubtype,
       matching: .matchIdentity(attributeValue),
       createIfMissing: false
-    )
+    ) else { return }
 
     try _handleAttributeValue(
       attribute,
