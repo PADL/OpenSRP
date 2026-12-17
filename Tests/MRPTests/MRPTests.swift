@@ -2349,7 +2349,7 @@ final class MRPTests: XCTestCase {
     )
 
     // Calculate expected frame size with overhead
-    let expectedFrameSize: UInt16 = 224 + 4 + 18 + 20 // VLAN + L2 + L1 = 266
+    let expectedFrameSize = 224 + 4 + 18 + 20 // VLAN + L2 + L1 = 266
     XCTAssertEqual(frameSize, expectedFrameSize)
 
     // Calculate expected bandwidth
@@ -2361,6 +2361,23 @@ final class MRPTests: XCTestCase {
     XCTAssertEqual(maxFrameRate, 8000.0)
     XCTAssertEqual(bandwidthUsed, Int(ceil(expectedBandwidthUsed)))
     XCTAssertEqual(bandwidthUsed, 17024) // 8000 * 266 * 8 / 1000 = 17024 kbps
+  }
+
+  func testCalculateBandwidthUsedMaxFrameSize65535DoesNotTrap() throws {
+    // a peer-supplied MaxFrameSize of 0xFFFF plus overhead exceeds UInt16
+    let tSpec = MSRPTSpec(maxFrameSize: 0xFFFF, maxIntervalFrames: 1)
+
+    let (nominalFrameSize, nominalBandwidth) = try calculateBandwidthUsed(
+      srClassID: .A, tSpec: tSpec, nominalBandwidth: true
+    )
+    XCTAssertEqual(nominalFrameSize, 65535 + 4 + 18 + 20)
+    XCTAssertEqual(nominalBandwidth, 8000 * 65577 * 8 / 1000)
+
+    let (frameSize, bandwidth) = try calculateBandwidthUsed(
+      srClassID: .A, tSpec: tSpec, nominalBandwidth: false
+    )
+    XCTAssertEqual(frameSize, 65535 + 4 + 18 + 20 + 1)
+    XCTAssertEqual(bandwidth, 8000 * 65578 * 8 / 1000)
   }
 
   // 35.2.2.8.6 per-hop latency (knowable terms): propagation plus two max-frame store-and-forward
@@ -2457,7 +2474,7 @@ final class MRPTests: XCTestCase {
     let linkSpeed = 1_000_000 // kbps (1 Gbps)
     let sendslopeA = idleslopeA - linkSpeed // -980000 kbps
     let frameNonSr = 1500 // Maximum interfering frame size
-    let maxFrameSizeA = UInt16(1500) // Maximum frame size for the stream
+    let maxFrameSizeA = 1500 // Maximum frame size for the stream
 
     let (hicredit, locredit) = try MockBridge.calcClassACredits(
       idleslopeA: idleslopeA,

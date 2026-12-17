@@ -39,9 +39,9 @@ import Glibc
 // clause 35.2.2.8.3: An IEEE 802.3 port on a Bridge would also add 42 octets
 // of media-specific framing overhead
 
-private let VLAN_OVERHEAD: UInt16 = 4 // VLAN tag
-private let L2_OVERHEAD: UInt16 = 18 // Ethernet header + CRC
-private let L1_OVERHEAD: UInt16 = 20 // Preamble + frame delimiter + interpacket gap
+private let VLAN_OVERHEAD = 4 // VLAN tag
+private let L2_OVERHEAD = 18 // Ethernet header + CRC
+private let L1_OVERHEAD = 20 // Preamble + frame delimiter + interpacket gap
 
 extension MSRPAwareBridge {
   static func calcClassACredits(
@@ -49,7 +49,7 @@ extension MSRPAwareBridge {
     sendslopeA: Int,
     linkSpeed: Int,
     frameNonSr: Int,
-    maxFrameSizeA: UInt16
+    maxFrameSizeA: Int
   ) throws -> (Int, Int) {
     // an unknown (0) link speed would divide by zero and trap converting the result to Int
     guard linkSpeed > 0 else { throw MRPError.invalidLinkSpeed }
@@ -67,8 +67,8 @@ extension MSRPAwareBridge {
     sendslopeB: Int,
     linkSpeed: Int,
     frameNonSr: Int,
-    maxFrameSizeA: UInt16,
-    maxFrameSizeB: UInt16
+    maxFrameSizeA: Int,
+    maxFrameSizeB: Int
   ) throws -> (Int, Int) {
     // hiCredit B also divides by (linkSpeed - idleslopeA); either divisor at 0 would trap below
     guard linkSpeed > 0, linkSpeed != idleslopeA else { throw MRPError.invalidLinkSpeed }
@@ -88,9 +88,9 @@ extension MSRPAwareBridge {
     portState: MSRPPortState<P>,
     streams: [SRclassID: [MSRPTSpec]],
     srClassID: SRclassID
-  ) throws -> (UInt16, Int) {
+  ) throws -> (Int, Int) {
     var idleslope = 0
-    var maxFrameSize = UInt16(0)
+    var maxFrameSize = 0
 
     for stream in streams[srClassID] ?? [] {
       let (frameSize, bandwidthUsed) = try calculateBandwidthUsed(
@@ -191,10 +191,11 @@ extension MSRPAwareBridge {
   }
 }
 
-func calcFrameSize(_ tSpec: MSRPTSpec) -> UInt16 {
+// Int, not UInt16: MaxFrameSize near 65535 plus overhead must not trap
+func calcFrameSize(_ tSpec: MSRPTSpec) -> Int {
   // Avnu ProAV Bridge specification Section 9.1:
   // transport overhead must include minimum frame size of 68 bytes
-  var frameSize = tSpec.maxFrameSize + VLAN_OVERHEAD + L2_OVERHEAD
+  var frameSize = Int(tSpec.maxFrameSize) + VLAN_OVERHEAD + L2_OVERHEAD
   if frameSize < 68 {
     frameSize = 68
   }
@@ -205,7 +206,7 @@ func calculateBandwidthUsed(
   srClassID: SRclassID,
   tSpec: MSRPTSpec,
   nominalBandwidth: Bool
-) throws -> (UInt16, Int) {
+) throws -> (Int, Int) {
   // bandwidth/CBS use the actual frame size + media overhead (+1 octet for clock drift);
   // msrpLatencyMaxFrameSize is only for latency calculations, not bandwidth (35.2.4.2,
   // 35.2.1.4(g)) and must not cap the reserved bandwidth or CBS credits
