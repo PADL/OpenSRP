@@ -3642,6 +3642,47 @@ final class MRPTests: XCTestCase {
     _ = controller
   }
 
+  // A local Leave request must reach every port that declares the attribute even when one port
+  // holds no such attribute; only a Leave that no port can honour is an error.
+  func testMVRPLocalLeaveSkipsPortLackingAttribute() async throws {
+    for lacking in 0...3 {
+      let (controller, mvrp, _) = try await _makeMVRP(portIDs: [0, 1, 2, 3])
+      let others = [0, 1, 2, 3].filter { $0 != lacking }
+      try await mvrp.register(vlanMember: VLAN(vid: 300))
+      let declared = await _waitFor {
+        for port in 0...3 {
+          guard await _isVLANDeclared(mvrp, vid: 300, port: port) else { return false }
+        }
+        return true
+      }
+      XCTAssertTrue(declared, "VID 300 must be declared on ports 0-3")
+
+      // withdraw the declaration on one port until the attribute is gone from it entirely
+      try await mvrp.leave(for: MAPBaseSpanningTreeContext, port: MockPort(id: lacking))
+      let gone = await _waitFor {
+        guard let participant = try? await mvrp.findParticipant(port: MockPort(id: lacking))
+        else { return true }
+        return await !participant.findAllAttributes(
+          attributeType: MVRPAttributeType.vid.rawValue, matching: .matchAny
+        ).contains { ($0.attributeValue as? VLAN)?.vid == 300 }
+      }
+      XCTAssertTrue(gone, "port \(lacking) must no longer hold VID 300")
+
+      try await mvrp.deregister(vlanMember: VLAN(vid: 300))
+      for port in others {
+        let withdrawn = await _waitFor { await !_isVLANDeclared(mvrp, vid: 300, port: port) }
+        XCTAssertTrue(withdrawn, "port \(port) must withdraw VID 300 (port \(lacking) lacks it)")
+      }
+
+      // no port holds VID 301 at all: the Leave cannot be honoured anywhere
+      do {
+        try await mvrp.deregister(vlanMember: VLAN(vid: 301))
+        XCTFail("a Leave no port can honour must throw")
+      } catch MRPError.invalidAttributeValue {}
+      _ = controller
+    }
+  }
+
   // 10.3 d): a port added after a peer registration already exists on another port must be
   // declared that dynamic VLAN via MAP, not left waiting for the next LeaveAll. (The codebase
   // already does this for static VLANs; this covers the dynamic half.)

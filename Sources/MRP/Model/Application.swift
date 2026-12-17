@@ -212,13 +212,24 @@ extension Application {
     attributeValue: some Value,
     for contextIdentifier: MAPContextIdentifier
   ) throws {
-    try apply(for: contextIdentifier) { participant in
+    // skip a participant holding no such attribute so it cannot abort the Leave on
+    // the others; throw only if there were participants and none of them held it
+    let held = try apply(for: contextIdentifier) { participant in
+      guard !participant.findAllAttributesUnchecked(
+        attributeType: attributeType,
+        matching: .matchIdentity(attributeValue),
+        isolation: self
+      ).isEmpty else { return false }
       try participant.leave(
         attributeType: attributeType,
         attributeSubtype: attributeSubtype,
         attributeValue: attributeValue,
         eventSource: .application
       )
+      return true
+    }
+    if !held.isEmpty, !held.contains(true) {
+      throw MRPError.invalidAttributeValue
     }
   }
 
