@@ -4,7 +4,7 @@ OpenSRP is an implementation of the 802.1Q SRP suite of protocols: MMRP, MVRP an
 
 OpenSRP supports bridging with the standard Linux kernel interfaces for forwarding entries and traffic control queueing.
 
-This branch is a Rust implementation. The Swift implementation remains on the `main` branch.
+OpenSRP is written in Rust. The earlier Swift implementation, which this one was ported from, is on the `swift` branch.
 
 ## Architecture
 
