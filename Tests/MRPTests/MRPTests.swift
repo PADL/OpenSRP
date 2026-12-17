@@ -522,6 +522,21 @@ private func _declaredTalkerFailed(
   return declared?.attributeValue as? MSRPTalkerFailedValue
 }
 
+// every declared Talker (Advertise or Failed) attribute value for a stream on a port
+private func _declaredTalkers(
+  _ msrp: MSRPApplication<MockPort>, _ streamID: MSRPStreamID, port: Int
+) async -> [any MSRPTalkerValue] {
+  guard let participant = try? await msrp.findParticipant(port: MockPort(id: port))
+  else { return [] }
+  var talkers = [any MSRPTalkerValue]()
+  for type in [MSRPAttributeType.talkerAdvertise, MSRPAttributeType.talkerFailed] {
+    talkers += await participant.findAllAttributes(
+      attributeType: type.rawValue, matching: .matchAnyIndex(streamID.id)
+    ).filter(\.isDeclared).compactMap { $0.attributeValue as? any MSRPTalkerValue }
+  }
+  return talkers
+}
+
 // the declared (propagated) Talker Advertise attribute for a stream on a port (nil if none)
 private func _declaredTalkerAdvertise(
   _ msrp: MSRPApplication<MockPort>, _ streamID: MSRPStreamID, port: Int
@@ -9657,6 +9672,42 @@ extension MRPTests {
       return advertise != nil && code == nil
     }
     XCTAssertTrue(recovered, "a clean re-declaration must recover to Advertise")
+    _ = controller
+  }
+
+  // 35.2.4.3: when the bound Talker moves to a registration with a different FirstValue, the
+  // superseded declaration is withdrawn out each egress, not left beside the new one.
+  func testBoundTalkerFirstValueChangeWithdrawsSupersededDeclaration() async throws {
+    let (controller, msrp, _) = try await _makeRecomputeMSRP(portIDs: [0, 1, 2])
+    let streamID = MSRPStreamID(0x0001_0000_0000_0001)
+    let original = _talkerAdvertise(streamID)
+    let changed = MSRPTalkerAdvertiseValue(
+      streamID: streamID, dataFrameParameters: original.dataFrameParameters,
+      tSpec: MSRPTSpec(maxFrameSize: 128, maxIntervalFrames: 1),
+      priorityAndRank: original.priorityAndRank, accumulatedLatency: original.accumulatedLatency
+    )
+
+    try await _drive(
+      msrp,
+      port: 0,
+      attributeType: .talkerAdvertise,
+      value: original,
+      event: .JoinIn
+    )
+    let propagated = await _waitFor { await _isDeclared(msrp, .talkerAdvertise, streamID, port: 2) }
+    XCTAssertTrue(propagated, "the original advertise must propagate")
+
+    // a second port registers the changed FirstValue; the first then withdraws, so the bound
+    // Talker moves straight from the original to the changed value
+    try await _drive(msrp, port: 1, attributeType: .talkerAdvertise, value: changed, event: .JoinIn)
+    try await _drive(msrp, port: 0, attributeType: .talkerAdvertise, value: original, event: .Lv)
+
+    let converged = await _waitFor {
+      let declared = await _declaredTalkers(msrp, streamID, port: 2)
+      return declared.count == 1 && declared[0].isEqualIdentity(to: changed)
+    }
+    let declared = await _declaredTalkers(msrp, streamID, port: 2)
+    XCTAssertTrue(converged, "only the changed Talker may be declared, got \(declared)")
     _ = controller
   }
 
