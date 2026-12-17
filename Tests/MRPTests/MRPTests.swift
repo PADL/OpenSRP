@@ -3566,6 +3566,144 @@ final class MRPTests: XCTestCase {
     _ = controller
   }
 
+  // one MVRPDU whose single VID Message carries the given (LeaveAll?, VID, events) vectors
+  private func _rxMVRPVectors(
+    _ mvrp: MVRPApplication<MockPort>,
+    port: Int,
+    _ vectors: [(LeaveAllEvent, UInt16, [AttributeEvent])]
+  ) async throws {
+    let message = Message(
+      attributeType: MVRPAttributeType.vid.rawValue,
+      attributeList: vectors.map { VectorAttribute(
+        leaveAllEvent: $0.0,
+        firstValue: AnyValue(VLAN(vid: $0.1)),
+        attributeEvents: $0.2,
+        applicationEvents: nil
+      ) }
+    )
+    try await mvrp.rx(
+      pdu: MRPDU(protocolVersion: 0, messages: [message]),
+      for: MAPBaseSpanningTreeContext,
+      from: MockPort(id: port),
+      sourceMacAddress: [0x02, 0x00, 0x00, 0x00, 0x00, 0x0A]
+    )
+  }
+
+  // registers each VID on port 0, delivers one LeaveAll Message, then waits out LeaveTime (1s)
+  // and returns the VIDs still registered and those that were deregistered
+  private func _mvrpAfterLeaveAllMessage(
+    registered vids: [UInt16],
+    _ vectors: [(LeaveAllEvent, UInt16, [AttributeEvent])]
+  ) async throws -> (kept: Set<UInt16>, left: Set<UInt16>) {
+    let (controller, mvrp, recorder) = try await _makeMVRP(portIDs: [0])
+    for vid in vids {
+      try await _driveMVRP(mvrp, port: 0, vid: vid, event: .JoinIn)
+    }
+    try await _rxMVRPVectors(mvrp, port: 0, vectors)
+    try await Task.sleep(for: .milliseconds(1500))
+    var kept = Set<UInt16>()
+    for vid in vids where await _isVLANRegistered(mvrp, vid: vid, port: 0) {
+      kept.insert(vid)
+    }
+    let left = await Set(recorder.vlanDeregister.map(\.vlan.vid))
+    _ = controller
+    return (kept, left)
+  }
+
+  // 10.7.5.20 b): rLA! occurs once per Message, so a second LeaveAll vector in the same Message
+  // must not return the first vector's re-declared attribute to LV
+  func testLeaveAllAppliedOncePerMessage() async throws {
+    let (kept, left) = try await _mvrpAfterLeaveAllMessage(
+      registered: [10, 20],
+      [(.LeaveAll, 10, [.JoinIn]), (.LeaveAll, 20, [.JoinIn])]
+    )
+    XCTAssertEqual(kept, [10, 20], "both re-declared VIDs must stay registered")
+    XCTAssertEqual(left, [], "no Leave indication for a VID re-declared in the LeaveAll Message")
+  }
+
+  func testLeaveAllOnlyVectorThenPlainVectors() async throws {
+    let (kept, left) = try await _mvrpAfterLeaveAllMessage(
+      registered: [10, 20],
+      [(.LeaveAll, 1, []), (.NullLeaveAllEvent, 10, [.JoinIn]), (.NullLeaveAllEvent, 20, [.JoinIn])]
+    )
+    XCTAssertEqual(kept, [10, 20])
+    XCTAssertEqual(left, [])
+  }
+
+  // a LeaveAll on a later vector still applies to the whole Message, before any of its events
+  func testLeaveAllOnLaterVectorAppliesBeforeMessageEvents() async throws {
+    let (kept, left) = try await _mvrpAfterLeaveAllMessage(
+      registered: [10, 20],
+      [(.NullLeaveAllEvent, 10, [.JoinIn]), (.LeaveAll, 20, [.JoinIn])]
+    )
+    XCTAssertEqual(kept, [10, 20])
+    XCTAssertEqual(left, [])
+  }
+
+  // an attribute not re-declared in the LeaveAll Message must still age out after LeaveTime
+  func testLeaveAllMessageDeregistersUndeclaredAttribute() async throws {
+    let (kept, left) = try await _mvrpAfterLeaveAllMessage(
+      registered: [10, 20, 30],
+      [(.LeaveAll, 10, [.JoinIn]), (.LeaveAll, 20, [.JoinIn])]
+    )
+    XCTAssertEqual(kept, [10, 20])
+    XCTAssertEqual(left, [30], "the VID absent from the LeaveAll Message must be deregistered")
+  }
+
+  // rLA! is per attribute type: a Talker LeaveAll Message must not affect Listener registrations
+  // carried (without LeaveAll) in the same MSRPDU
+  func testMSRPLeaveAllMessageAffectsOnlyItsAttributeType() async throws {
+    let (controller, msrp, _) = try await _makeBridgeMSRP(portIDs: [0, 1], leaveTime: .seconds(1))
+    let talker = _talkerAdvertise(MSRPStreamID(integerLiteral: 0x10))
+    let listener = MSRPListenerValue(streamID: MSRPStreamID(integerLiteral: 0x20))
+    try await _drive(msrp, port: 0, attributeType: .talkerAdvertise, value: talker, event: .JoinIn)
+    try await _drive(
+      msrp, port: 0, attributeType: .listener, value: listener, event: .JoinIn, subtype: .ready
+    )
+
+    // Talker Message: LeaveAll only; Listener Message: a JoinIn for another stream, no LeaveAll
+    let pdu = MRPDU(protocolVersion: 0, messages: [
+      Message(
+        attributeType: MSRPAttributeType.talkerAdvertise.rawValue,
+        attributeList: [VectorAttribute(
+          leaveAllEvent: .LeaveAll,
+          firstValue: AnyValue(talker),
+          attributeEvents: [],
+          applicationEvents: nil
+        )]
+      ),
+      Message(
+        attributeType: MSRPAttributeType.listener.rawValue,
+        attributeList: [VectorAttribute(
+          leaveAllEvent: .NullLeaveAllEvent,
+          firstValue: AnyValue(MSRPListenerValue(streamID: MSRPStreamID(integerLiteral: 0x30))),
+          attributeEvents: [.JoinIn],
+          applicationEvents: [MSRPAttributeSubtype.ready.rawValue]
+        )]
+      ),
+    ])
+    try await msrp.rx(
+      pdu: pdu,
+      for: MAPBaseSpanningTreeContext,
+      from: MockPort(id: 0),
+      sourceMacAddress: [0x02, 0x00, 0x00, 0x00, 0x00, 0x0A]
+    )
+
+    let participant = try await msrp.findParticipant(port: MockPort(id: 0))
+    func registrarState(_ type: MSRPAttributeType, _ streamID: MSRPStreamID) async -> Registrar
+      .State?
+    {
+      await participant.findAllAttributes(attributeType: type.rawValue).first {
+        ($0.attributeValue as? MSRPStreamIDRepresentable)?.streamID == streamID
+      }?.registrarState
+    }
+    let talkerState = await registrarState(.talkerAdvertise, talker.streamID)
+    let listenerState = await registrarState(.listener, listener.streamID)
+    XCTAssertEqual(talkerState, .LV, "the Talker LeaveAll must start the Talker's leavetimer")
+    XCTAssertEqual(listenerState, .IN, "a Listener Message without LeaveAll must not be affected")
+    _ = controller
+  }
+
   // 11.2.5: a "new" declaration flushes the dynamic (learned) FDB entries for that VID on the
   // receiving Port (MAD_Join.indication) AND every Port it propagates to (MAD_Join.request) --
   // not other VIDs, and a plain (non-New) Join flushes nothing.
