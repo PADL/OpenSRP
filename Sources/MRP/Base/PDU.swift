@@ -115,6 +115,9 @@ enum LeaveAllEvent: UInt8 {
 }
 
 struct VectorHeader: Sendable, Equatable, Hashable, SerDes {
+  // NumberOfValues is the low 13 bits of the VectorHeader (10.8.2.8 e)
+  static let maxNumberOfValues: NumberOfValues = 0x1FFF
+
   let leaveAllEvent: LeaveAllEvent
   let numberOfValues: NumberOfValues
 
@@ -129,13 +132,15 @@ struct VectorHeader: Sendable, Equatable, Hashable, SerDes {
       throw MRPError.invalidLeaveAllEvent
     }
     self.leaveAllEvent = leaveAllEvent
-    numberOfValues = value & 0x1FFF
+    numberOfValues = value & Self.maxNumberOfValues
   }
 
   func serialize(into serializationContext: inout SerializationContext) throws {
+    // the transmit path bounds every vector; the mask only keeps the LeaveAll bits intact
+    assert(numberOfValues <= Self.maxNumberOfValues)
     // widen before the shift: leaveAllEvent.rawValue is UInt8, so `rawValue << 13` in UInt8
     // arithmetic overshifts its 8-bit width and drops the LeaveAll bit (10.8.2.6)
-    let value = (UInt16(leaveAllEvent.rawValue) << 13) | (numberOfValues & 0x1FFF)
+    let value = (UInt16(leaveAllEvent.rawValue) << 13) | (numberOfValues & Self.maxNumberOfValues)
     serializationContext.serialize(uint16: value)
   }
 }
@@ -357,6 +362,23 @@ struct VectorAttribute<V: Value>: Sendable, Equatable {
     }
     return attributeLength
   }
+
+  // octets this vector serializes to, serializing only its FirstValue
+  var serializedLength: Int {
+    get throws {
+      try MRPDU.vectorHeaderLength + firstValue.serialized().count + threePackedEvents.count +
+        (fourPackedEvents?.count ?? 0)
+    }
+  }
+
+  var withoutLeaveAll: Self {
+    Self(
+      vectorHeader: VectorHeader(leaveAllEvent: .NullLeaveAllEvent, numberOfValues: numberOfValues),
+      firstValue: firstValue,
+      threePackedEvents: threePackedEvents,
+      fourPackedEvents: fourPackedEvents
+    )
+  }
 }
 
 struct Message {
@@ -558,5 +580,103 @@ struct MRPDU {
       try message.serialize(into: &serializationContext, application: application)
     }
     serializationContext.serialize(uint16: EndMark)
+  }
+}
+
+// MARK: - fragmentation within the port MTU (10.8.2.8 c)
+
+extension MRPDU {
+  static let endMarkLength = 2
+  static let vectorHeaderLength = 2
+  // ProtocolVersion and the MRPDU EndMark
+  static let framingLength = 1 + endMarkLength
+
+  // AttributeType, AttributeLength, any AttributeListLength and the Message EndMark
+  static func messageFramingLength(hasAttributeListLength: Bool) -> Int {
+    2 + (hasAttributeListLength ? 2 : 0) + endMarkLength
+  }
+
+  // ThreePackedEvents octets for `count` values, plus FourPackedEvents octets if subtyped
+  private static func _packedLength(_ count: Int, hasSubtype: Bool) -> Int {
+    Int.ceil(count, 3) + (hasSubtype ? Int.ceil(count, 4) : 0)
+  }
+
+  // the most values one vector may carry and still fit, alone, an MRPDU of `maxLength` octets
+  // (10.8.2.8 c, e); at least one, so a too-small budget still makes progress
+  static func maxVectorValues(
+    firstValueLength: Int,
+    hasSubtype: Bool,
+    hasAttributeListLength: Bool,
+    maxLength: Int
+  ) -> Int {
+    let maxNumberOfValues = Int(VectorHeader.maxNumberOfValues)
+    let fixed = framingLength +
+      messageFramingLength(hasAttributeListLength: hasAttributeListLength) +
+      vectorHeaderLength + firstValueLength
+    // no more octets than 8191 subtyped values need
+    let budget = min(max(maxLength - fixed, 0), 2 * maxNumberOfValues)
+    // packed length >= 7n/12 with a subtype, so start there and step down (at most a few)
+    var count = min(hasSubtype ? budget * 12 / 7 : budget * 3, maxNumberOfValues)
+    while count > 1, _packedLength(count, hasSubtype: hasSubtype) > budget {
+      count -= 1
+    }
+    return max(count, 1)
+  }
+
+  // Packs whole vectors greedily into MRPDUs of at most `maxLength` octets. A LeaveAll stays only
+  // in the first MRPDU of its type: a later one would return just re-declared values to LV.
+  static func fragment(
+    messages: [Message],
+    protocolVersion: ProtocolVersion,
+    hasAttributeListLength: Bool,
+    maxLength: Int,
+    oversized: (Int) -> ()
+  ) throws -> [MRPDU] {
+    let messageFraming = messageFramingLength(hasAttributeListLength: hasAttributeListLength)
+    var pdus = [MRPDU]()
+    var current = [Message]()
+    var length = framingLength
+    var leaveAllPdu = [AttributeType: Int]()
+
+    for message in messages {
+      var vectors = [VectorAttribute<AnyValue>]()
+      for var vector in message.attributeList {
+        let vectorLength = try vector.serializedLength
+        let framing = vectors.isEmpty ? messageFraming : 0
+        if length + framing + vectorLength > maxLength, !(current.isEmpty && vectors.isEmpty) {
+          if !vectors.isEmpty {
+            current.append(Message(attributeType: message.attributeType, attributeList: vectors))
+            vectors = []
+          }
+          pdus.append(MRPDU(protocolVersion: protocolVersion, messages: current))
+          current = []
+          length = framingLength
+        }
+        if vector.leaveAllEvent == .LeaveAll {
+          let firstPdu = leaveAllPdu[message.attributeType, default: pdus.count]
+          leaveAllPdu[message.attributeType] = firstPdu
+          if firstPdu != pdus.count {
+            // a bare LeaveAll vector has nothing left to say (10.8.2.8 g)
+            guard vector.numberOfValues != 0 else { continue }
+            vector = vector.withoutLeaveAll
+          }
+        }
+        if vectors.isEmpty {
+          length += messageFraming
+        }
+        length += vectorLength
+        if framingLength + messageFraming + vectorLength > maxLength {
+          oversized(vectorLength)
+        }
+        vectors.append(vector)
+      }
+      if !vectors.isEmpty {
+        current.append(Message(attributeType: message.attributeType, attributeList: vectors))
+      }
+    }
+    if !current.isEmpty {
+      pdus.append(MRPDU(protocolVersion: protocolVersion, messages: current))
+    }
+    return pdus
   }
 }
