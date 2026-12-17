@@ -326,6 +326,8 @@ public actor MSRPApplication<P: AVBPort>: BaseApplication, BaseApplicationEventO
 
   private var _pendingStreams = OrderedSet<MSRPStreamID>()
   private var _streamUpdateTask: Task<(), Never>?
+  // streams the bridge failed to program (shaper or MDB entry), re-planned on the periodic tick
+  private var _retryStreams = Set<MSRPStreamID>()
   // 35.2.2.8: streams whose registered FirstValue a peer tried to change; each stays Talker Failed
   // (code 16) until its talker withdraws (cleared in _withdrawStream). Keyed per ingress port so a
   // clean declaration of the same StreamID on another port cannot clear a genuine conflict.
@@ -1067,6 +1069,12 @@ public actor MSRPApplication<P: AVBPort>: BaseApplication, BaseApplicationEventO
     // MSRP does no PeriodicTransmission (Avnu §9.1); the tick resamples gPTP asCapable, which
     // changes with no MRP event, on the ports where the PTP daemon does not notify it (see
     // _observeAsCapableNotifications) -- keeping the cache the recompute and REST view read fresh.
+    // re-plan streams whose programming failed: at most once per tick, so a persistent failure
+    // cannot spin the actor
+    for streamID in _retryStreams {
+      _streamDidUpdate(streamID)
+    }
+    _retryStreams.removeAll()
     let bridge = controller?.bridge as? any MSRPAwareBridge<P>
     var changed = false
     for participant in findParticipants(for: MAPBaseSpanningTreeContext) {
@@ -1712,6 +1720,9 @@ extension MSRPApplication {
       )
     }
 
+    if !desiredIDs.isSubset(of: programmed) {
+      _retryStreams.insert(streamID)
+    }
     // a port removed during the register/deregister awaits was pruned from the cache by
     // onContextRemoved; don't resurrect it from the pre-await snapshot (its MDB entry is gone)
     programmed.formIntersection(_portStates.keys)
@@ -2390,10 +2401,11 @@ extension MSRPApplication {
         } catch {
           // don't abort the whole plan (nor record the reservation) on one port's failure:
           // the other ports and the withdraw sweep still run, and the unrecorded reservation is
-          // retried on the next recompute via the idempotency check above
+          // retried on the next periodic tick via the idempotency check above
           _logger.error(
             "MSRP: failed to program reservation for stream \(streamID) on port \(participant.port): \(error)"
           )
+          _retryStreams.insert(streamID)
           continue
         }
       }

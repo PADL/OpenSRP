@@ -190,7 +190,21 @@ actor MRPTestRecorder {
   }
 
   func shouldFailCbs(port: Int) -> Bool {
-    failCbsPorts.contains(port)
+    guard failCbsPorts.contains(port) else { return false }
+    rejectedPorts.append(port)
+    return true
+  }
+
+  // ports whose shaper or MDB programming MockBridge rejected, in order
+  private(set) var rejectedPorts = [Int]()
+
+  // ports whose MDB entry registration MockBridge should reject (simulate a transient error)
+  private var failMdbPorts = Set<Int>()
+  func setFailMdb(ports: Set<Int>) { failMdbPorts = ports }
+  func shouldFailMdb(port: Int) -> Bool {
+    guard failMdbPorts.contains(port) else { return false }
+    rejectedPorts.append(port)
+    return true
   }
 
   func recordCBS(port: Int, queue: UInt, idleSlope: Int) {
@@ -676,8 +690,12 @@ extension MockBridge: MMRPAwareBridge {
     flags: MMRPRegistrationFlags,
     on ports: Set<P>
   ) async -> Set<P.ID> {
-    await recorder.recordFDBRegister(mac: macAddress, vlan: vlan, ports: Set(ports.map(\.id)))
-    return Set(ports.map(\.id))
+    var programmed = Set<P.ID>()
+    for port in ports where await !recorder.shouldFailMdb(port: port.id) {
+      programmed.insert(port.id)
+    }
+    await recorder.recordFDBRegister(mac: macAddress, vlan: vlan, ports: programmed)
+    return programmed
   }
 
   func deregister(macAddress: EUI48, vlan: VLAN?, from ports: Set<P>) async -> Set<P.ID> {
@@ -7336,6 +7354,52 @@ extension MRPTests {
     let port1Programmed = await recorder.fdbRegister.contains { $0.ports.contains(1) }
     XCTAssertFalse(port1Programmed, "the failed port must not be recorded as reserved")
     _ = controller
+  }
+
+  // a reservation whose shaper or MDB programming failed once is retried on the periodic tick,
+  // with no further MRP event for the stream
+  private func _assertFailedProgrammingRetried(
+    failCbs: Bool, streamID: MSRPStreamID
+  ) async throws {
+    let (controller, msrp, recorder) = try await _makeRecomputeMSRP(portIDs: [0, 1])
+    if failCbs {
+      await recorder.setFailCbs(ports: [1])
+    } else {
+      await recorder.setFailMdb(ports: [1])
+    }
+    try await _drive(
+      msrp, port: 0, attributeType: .talkerAdvertise,
+      value: _talkerAdvertise(streamID), event: .JoinIn
+    )
+    try await _drive(
+      msrp, port: 1, attributeType: .listener,
+      value: MSRPListenerValue(streamID: streamID), event: .JoinIn, subtype: .ready
+    )
+    let rejected = await _waitFor { await recorder.rejectedPorts.contains(1) }
+    XCTAssertTrue(rejected, "the first programming attempt on port 1 must fail")
+    if failCbs {
+      await recorder.setFailCbs(ports: [])
+    } else {
+      await recorder.setFailMdb(ports: [])
+    }
+    let retried = await _waitFor {
+      try? await msrp.periodic(for: nil)
+      return await recorder.fdbRegister.contains { $0.ports.contains(1) }
+    }
+    XCTAssertTrue(retried, "the failed reservation must be retried on the periodic tick")
+    _ = controller
+  }
+
+  func testRecomputeFailedShaperRetriedOnPeriodicTick() async throws {
+    try await _assertFailedProgrammingRetried(
+      failCbs: true, streamID: MSRPStreamID(0x0001_0000_0000_00C1)
+    )
+  }
+
+  func testRecomputeFailedMdbEntryRetriedOnPeriodicTick() async throws {
+    try await _assertFailedProgrammingRetried(
+      failCbs: false, streamID: MSRPStreamID(0x0001_0000_0000_00C2)
+    )
   }
 
   // talker declarations are not forwarded out a blocked port: a second, Forwarding egress
