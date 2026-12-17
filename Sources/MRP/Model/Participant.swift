@@ -1042,6 +1042,18 @@ extension Participant {
     )
   }
 
+  func findEventCountersUnchecked(
+    attributeType: AttributeType,
+    matching filter: AttributeValueFilter,
+    isolation: isolated A
+  ) -> [EventCounters<A>] {
+    _assertIsolatedToApplication()
+
+    return (_attributes[attributeType] ?? [])
+      .filter { $0.matches(attributeType: attributeType, matching: filter) }
+      .map(\.counters)
+  }
+
   // synchronous registration check used by MAP leave propagation (10.3 b)
   func isRegisteredUnchecked(
     attributeType: AttributeType,
@@ -1303,6 +1315,7 @@ private final class _AttributeValue<A: Application>: Sendable, Hashable, Equatab
       isReplacingSubtype: isReplacingSubtype,
       participant: participant
     )
+    counters.countReceived(context: context)
 
     let wasRegistered = registrar?.state.isRegistered ?? false
     try _handleRegistrar(context: context, participant: context.participant)
@@ -1381,7 +1394,7 @@ private final class _AttributeValue<A: Application>: Sendable, Hashable, Equatab
         eventSource: context.eventSource
       )
 
-      counters.count(context: context, attributeEvent: attributeEvent)
+      counters.countSent(attributeEvent: attributeEvent)
     }
 
     if txOpportunity {

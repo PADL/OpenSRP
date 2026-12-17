@@ -2061,6 +2061,83 @@ final class MRPTests: XCTestCase {
     _ = controller
   }
 
+  // received JoinIn/Lv/LeaveAll update the per-attribute receive counters (exactly once each);
+  // transmitted Joins update only the sent counters
+  func testAttributeEventCountersCountReceivedAndSentMessages() async throws {
+    let recorder = MRPTestRecorder()
+    let ports: Set<MockPort> = [MockPort(id: 0, vlans: [2, 100]), MockPort(id: 1, vlans: [2])]
+    let bridge = MockBridge(ports: ports, recorder: recorder)
+    let controller = try await MRPController(
+      bridge: bridge,
+      logger: Logger(label: "com.padl.MRPTests.counters"),
+      timerConfiguration: MRPTimerConfiguration(leaveTime: .seconds(30), periodicTime: .zero)
+    )
+    let mvrp = try await MVRPApplication(controller: controller)
+    try await mvrp.didAdd(contextIdentifier: MAPBaseSpanningTreeContext, with: ports)
+    let participant = try await mvrp.findParticipant(port: MockPort(id: 0))
+
+    func counters(_ vid: UInt16) async -> EventCounters<MVRPApplication<MockPort>>? {
+      await participant.findEventCountersUnchecked(
+        attributeType: MVRPAttributeType.vid.rawValue,
+        matching: .matchIdentity(VLAN(vid: vid)),
+        isolation: mvrp
+      ).first
+    }
+
+    func rx(_ vid: UInt16, _ events: [AttributeEvent], leaveAll: Bool = false) async throws {
+      let message = Message(
+        attributeType: MVRPAttributeType.vid.rawValue,
+        attributeList: [VectorAttribute(
+          leaveAllEvent: leaveAll ? .LeaveAll : .NullLeaveAllEvent,
+          firstValue: AnyValue(VLAN(vid: vid)),
+          attributeEvents: events,
+          applicationEvents: nil
+        )]
+      )
+      try await mvrp.rx(
+        pdu: MRPDU(protocolVersion: 0, messages: [message]),
+        for: MAPBaseSpanningTreeContext,
+        from: MockPort(id: 0),
+        sourceMacAddress: [0x02, 0x00, 0x00, 0x00, 0x00, 0x0A]
+      )
+    }
+
+    // the Registration Fixed VID 100 is transmitted: sent counters only
+    let emitted = await _waitFor {
+      await _transmittedVLANEvents(recorder, mvrp, port: 0, vid: 100).contains(.JoinIn)
+    }
+    XCTAssertTrue(emitted)
+    let sentCounters = await counters(100)
+    let sent = try XCTUnwrap(sentCounters)
+    XCTAssertGreaterThan(sent.joinInMessagesSent, 0)
+    XCTAssertEqual(sent.joinInMessagesReceived, 0)
+    XCTAssertFalse(sent.didReceiveLeaveMessage)
+    XCTAssertFalse(sent.didReceiveLeaveAllMessage)
+
+    try await rx(200, [.JoinIn])
+    try await rx(200, [.JoinIn])
+    var counters200 = await counters(200)
+    var c = try XCTUnwrap(counters200)
+    XCTAssertEqual(c.joinInMessagesReceived, 2)
+    XCTAssertFalse(c.didReceiveLeaveMessage)
+    XCTAssertFalse(c.didReceiveLeaveAllMessage)
+    XCTAssertEqual(c.newMessagesSent + c.joinInMessagesSent + c.joinEmptyMessagesSent, 0)
+
+    try await rx(200, [.Lv])
+    counters200 = await counters(200)
+    c = try XCTUnwrap(counters200)
+    XCTAssertEqual(c.joinInMessagesReceived, 2)
+    XCTAssertTrue(c.didReceiveLeaveMessage)
+    XCTAssertFalse(c.didReceiveLeaveAllMessage)
+
+    try await rx(200, [], leaveAll: true)
+    counters200 = await counters(200)
+    c = try XCTUnwrap(counters200)
+    XCTAssertTrue(c.didReceiveLeaveAllMessage)
+    XCTAssertEqual(c.joinInMessagesReceived, 2)
+    _ = controller
+  }
+
   // Field regression (periodic TX off + Extreme LeaveTime 1s): a talker-side peer LeaveAll must
   // not tear down our relayed Listener Ready toward the talker. leaveImmediate is on (MSRP default,
   // Avnu 9.2) and the port is point-to-point, matching the field smFlags. If the Listener
