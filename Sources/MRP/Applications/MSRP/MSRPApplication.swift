@@ -2312,26 +2312,21 @@ extension MSRPApplication {
         }
       }
 
-      // 35.2.6: a type change (e.g. Advertise->Failed) behaves as if the old declaration was
-      // withdrawn before the new one, so leave the opposite declared Talker type first.
-      let declarationType: MSRPDeclarationType = failure == nil ? .talkerAdvertise : .talkerFailed
-      if let oppositeType = declarationType.attributeType.oppositeAttributeType {
-        _leaveDeclaredAttributes(participant, streamID: streamID, types: [oppositeType])
-      }
-
-      if let failure {
-        try participant.join(
-          attributeType: MSRPAttributeType.talkerFailed.rawValue,
-          attributeValue: boundTalker.1.makeFailed(accumulatedLatency: latency, failure: failure),
-          isNew: talkerIsNew, eventSource: .map
-        )
+      let declaration: (MSRPAttributeType, any MSRPTalkerValue) = if let failure {
+        (.talkerFailed, boundTalker.1.makeFailed(accumulatedLatency: latency, failure: failure))
       } else {
-        try participant.join(
-          attributeType: MSRPAttributeType.talkerAdvertise.rawValue,
-          attributeValue: boundTalker.1.makeAdvertise(accumulatedLatency: latency),
-          isNew: talkerIsNew, eventSource: .map
-        )
+        (.talkerAdvertise, boundTalker.1.makeAdvertise(accumulatedLatency: latency))
       }
+      // 35.2.4.3: one Talker per StreamID, so a type or FirstValue change withdraws every other
+      // declared Talker for the stream before the new one is joined.
+      _leaveDeclaredAttributes(
+        participant, streamID: streamID, types: [.talkerAdvertise, .talkerFailed],
+        except: declaration
+      )
+      try participant.join(
+        attributeType: declaration.0.rawValue, attributeValue: declaration.1,
+        isNew: talkerIsNew, eventSource: .map
+      )
 
       declaredTalkerPorts.insert(participant.port.id)
     }
@@ -2488,7 +2483,8 @@ extension MSRPApplication {
   @discardableResult
   private func _leaveDeclaredAttributes(
     _ participant: Participant<MSRPApplication>, streamID: MSRPStreamID,
-    types: [MSRPAttributeType], eventSource: EventSource = .map
+    types: [MSRPAttributeType], except kept: (MSRPAttributeType, any Value)? = nil,
+    eventSource: EventSource = .map
   ) -> Bool {
     // true if any declaration existed (not necessarily that the leave succeeded): callers use
     // this to decide whether a subsequent join replaces a prior declaration (isNew: false).
@@ -2497,6 +2493,7 @@ extension MSRPApplication {
       for attr in participant.findAllAttributesUnchecked(
         attributeType: type.rawValue, matching: .matchAnyIndex(streamID.id), isolation: self
       ) where attr.isDeclared {
+        if let kept, kept.0 == type, kept.1.isEqualIdentity(to: attr.attributeValue) { continue }
         hadDeclaration = true
         try? participant.leave(
           attributeType: type.rawValue, attributeSubtype: attr.attributeSubtype,
