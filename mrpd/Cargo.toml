@@ -1,0 +1,16 @@
+[package]
+name = "mrpd"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[dependencies]
+log.workspace = true
+mrp.workspace = true
+mrp-linux.workspace = true
+
+[features]
+# Serve the read-only REST status API on --rest-server-port (Swift's RestAPI trait).
+rest-api = ["mrp-linux/rest-api"]

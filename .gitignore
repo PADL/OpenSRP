@@ -5,3 +5,4 @@ SwiftOCA.xcodeproj/xcuserdata/
 Package.resolved
 .build/
 *.sw?
+/target

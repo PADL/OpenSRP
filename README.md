@@ -2,18 +2,23 @@
 
 OpenSRP is an implementation of the 802.1Q SRP suite of protocols: MMRP, MVRP and MSRP. They are used in AVB/TSN networks to coordinate stream reservations amongst Ethernet bridges.
 
-OpenSRP is supports bridging with the standard Linux kernel interfaces for forwarding entries and traffic control queueing. It also has a builtin REST server for mangement.
+OpenSRP supports bridging with the standard Linux kernel interfaces for forwarding entries and traffic control queueing.
+
+This branch is a Rust implementation. The Swift implementation remains on the `main` branch.
 
 ## Architecture
 
-* NetLink: Swift structured concurrency wrapper around `libnl-3` (this has now been split into a [separate package](https://github.com/PADL/NetLinkSwift))
-* IEEE802: shared types and serialization APIs (now a [separate package](https://github.com/PADL/IEEE802Swift))
-* MRP: abstract state machine, platform abstraction layer
-* MRPDaemon: MRP daemon
-* PMC: PTP management client library
-* MSTP: native Swift client for the `mstpd` control socket
+The Cargo workspace contains:
 
-The netlink port snapshot gives the per-port Forwarding *state* used to gate declarations (802.1Q 35.1.3.1), but not the spanning-tree *role*. For that `mrpd` polls `mstpd` over its control socket (the MSTP module is a pure-Swift, non-blocking client that links no GPL code), and uses the role to drive MRP topology-change events: Flush! on a Root/Alternate→Designated transition (10.7.5.2) and Re-declare! on Designated→Root/Alternate (10.7.5.3). Bridges without `mstpd` simply never see a role change and skip this path.
+* `crates/mrp`: the protocol core, sans-IO: MRP state machines and MAP, the MMRP, MVRP and MSRP applications, and the bridge traits they drive. It has no Linux, socket or clock dependencies (it builds for `wasm32-unknown-unknown`).
+* `crates/netlink`: hand-written rtnetlink, generic netlink (devlink) and nf_tables messages over `libc`
+* `crates/pmc`: PTP management client (codec and non-blocking UNIX socket client)
+* `crates/mstp`: client for the `mstpd` control socket
+* `crates/mrp-linux`: the Linux platform: bridge and port model over netlink, `AF_PACKET` I/O, ethtool, an epoll event loop
+* `crates/mrp-rest`: the read-only REST status API, sans-IO: HTTP request parsing, routing over the controller and JSON rendering (builds for `wasm32-unknown-unknown`); `mrp-linux` serves it from its event loop
+* `mrpd`: the daemon: command line, logging and systemd notification
+
+The netlink port snapshot gives the per-port Forwarding *state* used to gate declarations (802.1Q 35.1.3.1), but not the spanning-tree *role*. For that `mrpd` polls `mstpd` over its control socket (the `mstp` crate is a non-blocking client that links no GPL code), and uses the role to drive MRP topology-change events: Flush! on a Root/Alternate→Designated transition (10.7.5.2) and Re-declare! on Designated→Root/Alternate (10.7.5.3). Bridges without `mstpd` simply never see a role change and skip this path.
 
 MMRP, MVRP, and MSRP are "applications" of the generalized MRP protocol and state machine. Aplications are responsible for responding to MRP registrations (e.g. by adding a FDB entry) and also propagating MRP declarations to other bridge ports.
 
@@ -29,7 +34,7 @@ Because `mrpd` runs its own MVRP applicant/registrar and performs attribute prop
 
 ## Configuring
 
-Configuration prior to running the `mrpd` daemon is left to the administrator, and can be performed with standard Linux tools such as `bridge` and `tc`. The `config-srp.sh` script in the top-level directory is a good starting point, but essentially the assumptions are as follows:
+Configuration prior to running the `mrpd` daemon is left to the administrator, and can be performed with standard Linux tools such as `bridge` and `tc`. The `config-srp-*.sh` scripts in [configs](configs/) are a good starting point, but essentially the assumptions are as follows:
 
 * A Linux bridge is configured with at least two network interfaces
 * The `mqprio` qdisc is configured for class A and B streams according to the documentation [here](https://tsn.readthedocs.io/qdiscs.html).
@@ -48,7 +53,7 @@ If you wish to use a parent qdisc handle other than 0x9000, you will need to pas
 
 Accurate reporting of the SRP accumulated latency requires a local PTP instance that can report the mean link delay over the PTP management interface. Currently only [LinuxPTP](https://linuxptp.nwtime.org) is supported, although any PTP server that supports PMC over a domain socket as well as the LinuxPTP `GET_PORT_DATA_SET_NP` and `GET_PORT_PROPERTIES_NP` extensions should work.
 
-The management client sends transportSpecific (majorSdoId) 1, as 802.1AS has it, and accepts only replies that carry the same value. `ptp4l` silently drops a management request whose transportSpecific differs from its UDS port's. With LinuxPTP's `gPTP.cfg` this is 1 globally, which matches; a configuration that sets `transportSpecific` per port instead leaves the UDS port at 0, so pass `--pmc-transport-specific 0` to `mrpd` (or `-t 0` to `pmctool`). ptp4l always replies with its UDS port's own value, even when `ignore_transport_specific` lets it accept any request (as linuxptp's CMLDS server configurations do, with `transportSpecific 2`), so set the option to the UDS port's value in that case too.
+The management client sends transportSpecific (majorSdoId) 1, as 802.1AS has it, and accepts only replies that carry the same value. `ptp4l` silently drops a management request whose transportSpecific differs from its UDS port's. With LinuxPTP's `gPTP.cfg` this is 1 globally, which matches; a configuration that sets `transportSpecific` per port instead leaves the UDS port at 0, so pass `--pmc-transport-specific 0` to `mrpd`. ptp4l always replies with its UDS port's own value, even when `ignore_transport_specific` lets it accept any request (as linuxptp's CMLDS server configurations do, with `transportSpecific 2`), so set the option to the UDS port's value in that case too.
 
 There are various parameters to `mrpd` which can be listed with the `--help` option.
 
@@ -56,8 +61,8 @@ There are various parameters to `mrpd` which can be listed with the `--help` opt
 
 Command-line usage of the `mrpd` daemon is as follows:
 
-```bash
-USAGE: mrpd [<options>] --bridge-interface <bridge-interface>
+```
+USAGE: mrpd --bridge-interface <bridge-interface> [<options>]
 
 OPTIONS:
   -b, --bridge-interface <bridge-interface>
@@ -72,15 +77,15 @@ OPTIONS:
   --enable-talker-pruning Enable MSRP talker pruning
   --leave-immediate/--no-leave-immediate
                           MSRP immediate Registrar leave on received Leave
-                          (Avnu §9.2) (default: --leave-immediate)
+                          (default: --leave-immediate)
   --max-fan-in-ports <max-fan-in-ports>
                           Maximum number of MSRP fan-in ports (default: 0)
   --max-talker-attributes <max-talker-attributes>
                           Global MSRP Talker attribute limit (0 disables the
                           limit) (default: 150)
   --class-a-qdisc-handle <class-a-qdisc-handle>
-                          MSRP SR class A Qdisc handle (queue), default highest
-                          queue
+                          MSRP SR class A Qdisc handle (queue), default
+                          highest queue
   --class-b-qdisc-handle <class-b-qdisc-handle>
                           MSRP SR class B Qdisc handle (queue), default second
                           highest
@@ -91,8 +96,10 @@ OPTIONS:
   --configure-egress-queues
                           Automatically configure MQPRIO egress queues
   --configure-ingress-queues
-                          Automatically configure DCBNL ingress queue (PCP) mapping
-  --configure-queues      Automatically configure both ingress and egress queues
+                          Automatically configure DCBNL ingress queue (PCP)
+                          mapping
+  --configure-queues      Automatically configure both ingress and egress
+                          queues
   --configure-ingress-mdb Install an MDB entry on the Talker's ingress port
                           (secure switch mode)
   --configure-nft-drop/--no-configure-nft-drop
@@ -101,15 +108,18 @@ OPTIONS:
                           --configure-nft-drop)
   --configure-filtering <configure-filtering>
                           Per-port AVB admission-control mechanism (marvell,
-                          tcflower) (values: marvell, tcflower)
+                          tcflower)
   --sr-p-vid <sr-p-vid>   MSRP SR PVID (the VLAN both SR classes declare,
                           35.2.1.4) (default: 2)
   --exclude-iface <exclude-iface>
-                          Exclude physical interface (may be specified multiple times)
+                          Exclude physical interface (may be specified
+                          multiple times)
   --exclude-vlan <exclude-vlan>
-                          Exclude VLAN From MVRP (may be specified multiple times)
+                          Exclude VLAN From MVRP (may be specified multiple
+                          times)
   -l, --log-level <log-level>
-                          Log level (values: trace, debug, info, notice, warning, error, critical; default: info)
+                          Log level (values: trace, debug, info, notice,
+                          warning, error, critical; default: info)
   --enable-mmrp           Enable MMRP
   --enable-mvrp           Enable MVRP
   --declare-pvid/--no-declare-pvid
@@ -127,9 +137,13 @@ OPTIONS:
   --leave-all-time <leave-all-time>
                           MRP LeaveAll time interval (default: 10.0 seconds)
   --periodic-time <periodic-time>
-                          MRP Periodic TX time interval (default: 1.0 seconds)
+                          MRP Periodic TX time interval (0 = disabled)
+                          (default: 1.0 seconds)
+  -r, --rest-server-port <rest-server-port>
+                          REST HTTP server port (served only by a build with
+                          the rest-api feature)
+  --version               Show the version.
   -h, --help              Show help information.
-
 ```
 
 A typical invocation would look like:
@@ -138,9 +152,35 @@ A typical invocation would look like:
 mrpd -b br0 --enable-srp --configure-egress-queues
 ```
 
-Note that the `trace` log level will log a _lot_ of messages. `--enable-srp` is a (hidden) synonym which will enable MMRP, MVRP and MSRP.
+Note that the `trace` log level will log a _lot_ of messages. `--enable-srp` is a (hidden) synonym which will enable MVRP and MSRP, and disable MMRP. Timer intervals are decimal seconds (e.g. `0.2`). `-r`/`--rest-server-port` serves the read-only REST status API that `tools/mrp` queries, when `mrpd` is built with the `rest-api` cargo feature (see Building); without it the option is accepted and ignored with a warning.
 
 Higher queue numbers have higher scheduling priority, so by default the SR classes take the two highest queues of the port (queues 4 and 3 on a four-queue switch, 8 and 7 on an eight-queue one). This is broken with the Intel i210 driver: with the recommended configuration, you will need to pass `--class-a-qdisc-handle 1 --class-b-qdisc-handle 2` when using this NIC.
+
+## Building
+
+`mrpd` builds with a stable Rust toolchain (edition 2024):
+
+```bash
+cargo build --release -p mrpd
+cargo test --workspace
+cargo check -p mrp --target wasm32-unknown-unknown   # the core stays OS-free
+```
+
+To cross-compile, add the target and install the matching GCC cross toolchain; the linkers are set in `.cargo/config.toml`:
+
+```bash
+rustup target add aarch64-unknown-linux-gnu armv7-unknown-linux-gnueabihf
+cargo build --release -p mrpd --target aarch64-unknown-linux-gnu        # gcc-aarch64-linux-gnu
+cargo build --release -p mrpd --target armv7-unknown-linux-gnueabihf    # gcc-arm-linux-gnueabihf
+```
+
+The REST status API (`-r`/`--rest-server-port`, queried by `tools/mrp`) is optional at compile time, as Swift's `RestAPI` trait was: it is off by default and enabled with the `rest-api` cargo feature, which adds no dependencies (a hand-written HTTP/1.1 server on the daemon's own epoll loop):
+
+```bash
+cargo build --release -p mrpd --features rest-api
+```
+
+The release binary is a single file of about 0.9 MB. Rust code and its standard library are linked statically; only glibc (2.34 or later) and `libgcc_s` are linked dynamically. There are no other runtime dependencies. [packaging/build-mrpd.sh](packaging/build-mrpd.sh) builds a Debian package.
 
 ## Testing
 
@@ -150,7 +190,7 @@ The current test environments consist of:
 * A Global Scale Technologies [MOCHAbin](https://globalscaletechnologies.com/product/MOCHAbin-copy/) with its stock 88E6141 switch chip replaced with a 88E6341, also using `ptp4l`
 * A custom board (’XEBRA’) with a Raspberry Pi CM4 and a Marvell 88E6352
 
-Kernel patches for the Marvell to support FQTSS and RMU are in the [rpi-6.18.y-xebros-rmu](https://github.com/PADL/linux/tree/rpi-6.18.y-xebros-rmu) branch. Packaging scripts for Ubuntu 24.04.4 can be found in [Packaging](Packaging/).
+Kernel patches for the Marvell to support FQTSS and RMU are in the [rpi-6.18.y-xebros-rmu](https://github.com/PADL/linux/tree/rpi-6.18.y-xebros-rmu) branch. Packaging scripts for Ubuntu 24.04.4 can be found in [packaging](packaging/).
 
 Endpoints we are testing include:
 
