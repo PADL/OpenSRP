@@ -1,7 +1,8 @@
 # Switch-stack Debian packaging
 
-Build scripts that produce Ubuntu **arm64** `.deb` packages for the AVB/TSN
-switch stack, cross-compiled on this x86_64 Ubuntu host:
+Build scripts that produce Ubuntu `.deb` packages for the AVB/TSN switch
+stack, for **arm64** and **armhf** (32-bit ARMv7), cross-compiled on this
+x86_64 Ubuntu host:
 
 | Package      | Source                                          | Build system        |
 |--------------|-------------------------------------------------|---------------------|
@@ -18,12 +19,14 @@ and enable them on install, unless the admin disabled them. `mrpd` also
 starts `ptp4l` and `avb.target` and restarts itself on install, and replacing
 `mrpd-minimal` with `mrpd` (or the reverse) leaves the stack running. The kernel package is a native replacement for the
 stock Ubuntu kernel (installs to `/boot`, runs `depmod` / initramfs
-regeneration) and is configured with the Armada switch config kept in
-`packaging/armada.config`.
+regeneration) and is configured from the Armada switch config fragments
+`packaging/armada.common` plus `packaging/armada.arm64` or
+`packaging/armada.arm`.
 
 ## Prerequisites
 
-- `aarch64-linux-gnu-` GCC cross toolchain (`gcc-aarch64-linux-gnu`).
+- The GCC cross toolchains `aarch64-linux-gnu-` (`gcc-aarch64-linux-gnu`) for
+  arm64 and `arm-linux-gnueabihf-` (`gcc-arm-linux-gnueabihf`) for armhf.
 - `dpkg-deb` (from `dpkg`, default on Ubuntu).
 - For the kernel: kbuild deps `bc flex bison libssl-dev libelf-dev rsync kmod`
   plus the `.deb` packaging tools `debhelper libdw-dev` (the build passes
@@ -31,8 +34,8 @@ regeneration) and is configured with the Armada switch config kept in
   `debhelper-compat (= 12)`).
 - For **mrpd** (Rust): a stable Rust toolchain with the cross targets
   `aarch64-unknown-linux-gnu` (arm64) and `armv7-unknown-linux-gnueabihf`
-  (armhf), plus `gcc-arm-linux-gnueabihf` for armhf. The linkers are set in
-  `../.cargo/config.toml`. No SDK or sysroot setup is needed.
+  (armhf). The linkers are set in `../.cargo/config.toml`. No SDK or sysroot
+  setup is needed.
 
 ### One-time setup for mrpd
 
@@ -40,11 +43,27 @@ regeneration) and is configured with the Armada switch config kept in
 rustup target add aarch64-unknown-linux-gnu armv7-unknown-linux-gnueabihf
 ```
 
-### Building for armhf (32-bit ARM)
+### Architectures
+
+`build-all.sh` builds every requested component for both architectures. Set
+`DEB_ARCH` to build one, or `DEB_ARCHS` to list them:
+
+```sh
+./build-all.sh                    # arm64 and armhf
+DEB_ARCH=armhf ./build-all.sh     # armhf only
+```
+
+The individual `build-*.sh` scripts build one architecture, `DEB_ARCH`,
+which defaults to arm64:
 
 ```sh
 DEB_ARCH=armhf ./build-mrpd.sh
 ```
+
+Each `.deb` carries its architecture in its file name, so both sets sit side
+by side in `out/`. The toolchain overrides (`CROSS_COMPILE`, `CROSS_TRIPLE`,
+`KERNEL_ARCH`, `RUST_TARGET`) describe one architecture, so `build-all.sh`
+refuses them unless a single architecture is selected.
 
 `build-mrpd.sh` runs `cargo build --release -p mrpd --target <triple>` for
 `DEB_ARCH` (arm64 → `aarch64-unknown-linux-gnu`, armhf →
@@ -63,14 +82,16 @@ just assembles the archive).
 cd packaging
 ./build-all.sh                 # mrpd, mstpd, linuxptp, iproute2  (fast)
 ./build-all.sh all             # + the kernel                    (slow)
-./build-mrpd.sh                # one component at a time
+./build-all.sh mrpd linuxptp   # only the named components
+./build-mrpd.sh                # one component, one architecture
 ./build-iproute2.sh
 ./build-kernel.sh
 ```
 
-Finished packages land in `packaging/out/`. iproute2 fetches the arm64
-`libmnl`/`libelf`/`libselinux` it links against automatically (from
-ports.ubuntu.com); only mrpd needs the one-time setup above.
+Finished packages land in `packaging/out/`. mstpd and iproute2 fetch the
+target-architecture libraries they link against (`libmnl`, `libelf`,
+`libselinux`) automatically from ports.ubuntu.com; only mrpd needs the
+one-time setup above.
 
 ## Versioning
 
@@ -82,7 +103,7 @@ short git hash, e.g. `4.4+gitc2cd7cc`, which sorts just after the base release.
 | mrpd      | workspace `version` in `Cargo.toml` | `MRPD_BASE_VERSION` |
 | mstpd     | `0.2.0` | `MSTPD_BASE_VERSION`     |
 | linuxptp  | `4.4`   | `LINUXPTP_BASE_VERSION`  |
-| iproute2  | `7.0.0` | `IPROUTE2_BASE_VERSION`  |
+| iproute2  | `7.1.0` | `IPROUTE2_BASE_VERSION`  |
 
 Override the whole version per build:
 
@@ -97,14 +118,15 @@ Set as environment variables (see `common.sh` for the full list):
 
 | Var               | Default                              | Meaning                       |
 |-------------------|--------------------------------------|-------------------------------|
-| `DEB_ARCH`        | `arm64`                              | target Debian architecture    |
-| `CROSS_COMPILE`   | `aarch64-linux-gnu-`                 | cross toolchain prefix        |
-| `RUST_TARGET`     | `aarch64-unknown-linux-gnu`          | cargo target for mrpd         |
+| `DEB_ARCHS`       | `arm64 armhf`                        | architectures `build-all.sh` builds |
+| `DEB_ARCH`        | `arm64`                              | architecture of one `build-*.sh` run; given to `build-all.sh`, builds only that one |
+| `CROSS_COMPILE`   | from `DEB_ARCH`: `aarch64-linux-gnu-` or `arm-linux-gnueabihf-` | cross toolchain prefix |
+| `RUST_TARGET`     | from `DEB_ARCH`: `aarch64-unknown-linux-gnu` or `armv7-unknown-linux-gnueabihf` | cargo target for mrpd |
 | `MSTPD_GIT`       | `github.com/mstpd/mstpd.git`         | mstpd upstream                |
 | `LINUXPTP_GIT` / `LINUXPTP_REF` | `PADL/linuxptp` / `inferno` | linuxptp repo + branch    |
 | `IPROUTE2_GIT` / `IPROUTE2_REF` | `PADL/iproute2` / `brport-filter-stream-reserved` | iproute2 repo + branch |
 | `LINUX_GIT` / `LINUX_REF` | `PADL/linux` / `rpi-6.18.y-xebros-rmu` | kernel repo + branch |
-| `ARMADA_CONFIG`   | `packaging/armada.config`            | kernel config to build with   |
+| `ARMADA_CONFIG`   | unset: `armada.common` + `armada.<arch>` | a complete kernel `.config` to use verbatim |
 | `OUT_DIR`         | `packaging/out`                      | where `.deb`s are written     |
 
 ## Runtime configuration
@@ -129,7 +151,7 @@ GROUPS="91:e0:f0:01:00:00 ..."          # static SRP MDB groups
 
 ## Notes
 
-- `mrpd` is a single ~0.9 MB binary: Rust code and std are linked statically,
+- `mrpd` is a single binary of about 1 MB: Rust code and std are linked statically,
   glibc and `libgcc_s` dynamically. Each build prints the binary's `NEEDED`
   shared libraries; adjust `Depends:` in `build-mrpd.sh` if the set changes.
 - The `mrpd` package is built with the `rest-api` cargo feature (the REST
