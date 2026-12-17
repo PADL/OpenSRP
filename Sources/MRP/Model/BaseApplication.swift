@@ -296,13 +296,34 @@ extension BaseApplication {
           )
       }
       guard !isRegisteredElsewhere else { return }
-      try participant.leave(
+      try _propagateLeave(
+        on: participant,
         attributeType: attributeType,
         attributeSubtype: attributeSubtype,
-        attributeValue: attributeValue,
-        eventSource: .map
+        attributeValue: attributeValue
       )
     }
+  }
+
+  // 10.3 b): a port holding no such attribute has nothing to withdraw; skip it rather than
+  // throwing, which would abort the Leave for the remaining ports
+  private func _propagateLeave(
+    on participant: Participant<Self>,
+    attributeType: AttributeType,
+    attributeSubtype: AttributeSubtype?,
+    attributeValue: some Value
+  ) throws {
+    guard !participant.findAllAttributesUnchecked(
+      attributeType: attributeType,
+      matching: .matchIdentity(attributeValue),
+      isolation: self
+    ).isEmpty else { return }
+    try participant.leave(
+      attributeType: attributeType,
+      attributeSubtype: attributeSubtype,
+      attributeValue: attributeValue,
+      eventSource: .map
+    )
   }
 
   // Generic 10.3 Forwarding-set-change handling, shared by the MRP applications whose declarations
@@ -360,11 +381,11 @@ extension BaseApplication {
             )
         }
         guard !registeredElsewhere else { return }
-        try other.leave(
+        try _propagateLeave(
+          on: other,
           attributeType: attribute.attributeType,
           attributeSubtype: attribute.attributeSubtype,
-          attributeValue: attribute.attributeValue,
-          eventSource: .map
+          attributeValue: attribute.attributeValue
         )
       }
     }

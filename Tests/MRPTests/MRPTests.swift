@@ -9618,6 +9618,49 @@ extension MRPTests {
     )
     _ = controller
   }
+
+  // 10.3 b): a propagated Leave must reach every other in-set Port even when one of them holds no
+  // such attribute; that Port is skipped, not allowed to abort the rest of the propagation.
+  func testLeavePropagationSkipsPortLackingAttribute() async throws {
+    for lacking in 1...3 {
+      let (controller, mvrp, _) = try await _makeMVRP(portIDs: [0, 1, 2, 3])
+      let others = [1, 2, 3].filter { $0 != lacking }
+      try await _driveMVRP(mvrp, port: 0, vid: 200, event: .JoinIn)
+      let declared = await _waitFor {
+        for port in 1...3 {
+          guard await _isVLANDeclared(mvrp, vid: 200, port: port) else { return false }
+        }
+        return true
+      }
+      XCTAssertTrue(declared, "VID 200 must be declared on ports 1-3")
+
+      // withdraw the declaration on one port until the attribute is gone from it entirely
+      try await mvrp.leave(for: MAPBaseSpanningTreeContext, port: MockPort(id: lacking))
+      let gone = await _waitFor { await !_hasVLANAttribute(mvrp, vid: 200, port: lacking) }
+      XCTAssertTrue(gone, "port \(lacking) must no longer hold VID 200")
+
+      // the sole registrant leaves; every other port must withdraw its declaration
+      try await _driveMVRP(mvrp, port: 0, vid: 200, event: .Lv)
+      for port in others {
+        let withdrawn = await _waitFor(timeoutMs: 3000) {
+          await !_isVLANDeclared(mvrp, vid: 200, port: port)
+        }
+        XCTAssertTrue(withdrawn, "port \(port) must withdraw VID 200 (port \(lacking) lacks it)")
+      }
+      _ = controller
+    }
+  }
+}
+
+// does MVRP hold any attribute (declared or registered) for a VID on a port?
+private func _hasVLANAttribute(
+  _ mvrp: MVRPApplication<MockPort>, vid: UInt16, port: Int
+) async -> Bool {
+  guard let participant = try? await mvrp.findParticipant(port: MockPort(id: port))
+  else { return false }
+  return await participant.findAllAttributes(
+    attributeType: MVRPAttributeType.vid.rawValue, matching: .matchAny
+  ).contains { ($0.attributeValue as? VLAN)?.vid == vid }
 }
 
 final class PackedEncodingTests: XCTestCase {
