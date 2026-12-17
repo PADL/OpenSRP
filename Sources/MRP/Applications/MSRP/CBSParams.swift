@@ -50,7 +50,9 @@ extension MSRPAwareBridge {
     linkSpeed: Int,
     frameNonSr: Int,
     maxFrameSizeA: UInt16
-  ) -> (Int, Int) {
+  ) throws -> (Int, Int) {
+    // an unknown (0) link speed would divide by zero and trap converting the result to Int
+    guard linkSpeed > 0 else { throw MRPError.invalidLinkSpeed }
     // According to 802.1Q-2014 spec, Annex L, hiCredit and
     // loCredit for SR class A are calculated following the
     // equations L-10 and L-12, respectively.
@@ -67,7 +69,9 @@ extension MSRPAwareBridge {
     frameNonSr: Int,
     maxFrameSizeA: UInt16,
     maxFrameSizeB: UInt16
-  ) -> (Int, Int) {
+  ) throws -> (Int, Int) {
+    // hiCredit B also divides by (linkSpeed - idleslopeA); either divisor at 0 would trap below
+    guard linkSpeed > 0, linkSpeed != idleslopeA else { throw MRPError.invalidLinkSpeed }
     let hicredit = Int(ceil(
       Double(idleslopeB) *
         (
@@ -121,14 +125,14 @@ extension MSRPAwareBridge {
       }
       return
     }
-    let (maxFrameSizeA, idleslopeA) = try! Self.calcSrClassParams(
+    let (maxFrameSizeA, idleslopeA) = try Self.calcSrClassParams(
       application: application,
       portState: portState,
       streams: streams,
       srClassID: .A
     )
     let sendslopeA = idleslopeA - Int(port.linkSpeed)
-    let (hicreditA, locreditA) = Self.calcClassACredits(
+    let (hicreditA, locreditA) = try Self.calcClassACredits(
       idleslopeA: idleslopeA,
       sendslopeA: sendslopeA,
       linkSpeed: Int(port.linkSpeed),
@@ -152,14 +156,14 @@ extension MSRPAwareBridge {
       )
     }
 
-    let (maxFrameSizeB, idleslopeB) = try! Self.calcSrClassParams(
+    let (maxFrameSizeB, idleslopeB) = try Self.calcSrClassParams(
       application: application,
       portState: portState,
       streams: streams,
       srClassID: .B
     )
     let sendslopeB = idleslopeB - Int(port.linkSpeed)
-    let (hicreditB, locreditB) = Self.calcClassBCredits(
+    let (hicreditB, locreditB) = try Self.calcClassBCredits(
       idleslopeA: idleslopeA,
       idleslopeB: idleslopeB,
       sendslopeB: sendslopeB,

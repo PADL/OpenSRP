@@ -2301,7 +2301,66 @@ final class MRPTests: XCTestCase {
     XCTAssertEqual(srpPortTcMaxLatency(meanLinkDelayNs: 500, linkSpeedKbps: 0), 500)
   }
 
-  func testCBSParametersClassA() {
+  // the latency terms are computed in 64 bits (armhf-safe) and saturate rather than trap
+  func testSrpPortTcMaxLatencySaturatesInsteadOfTrapping() {
+    XCTAssertEqual(
+      srpPortTcMaxLatency(meanLinkDelayNs: 500, linkSpeedKbps: 1),
+      Int(clamping: Int64(500) + 2 * 16_000_000_000)
+    )
+    XCTAssertEqual(srpPortTcMaxLatency(meanLinkDelayNs: Int.max, linkSpeedKbps: 1_000_000), Int.max)
+  }
+
+  // an unknown (0) link speed, or class A consuming the whole link, must throw, not trap
+  func testCBSCreditsRejectDegenerateLinkSpeed() {
+    XCTAssertThrowsError(try MockBridge.calcClassACredits(
+      idleslopeA: 0, sendslopeA: 0, linkSpeed: 0, frameNonSr: 1500, maxFrameSizeA: 0
+    )) { XCTAssertEqual($0 as? MRPError, .invalidLinkSpeed) }
+    XCTAssertThrowsError(try MockBridge.calcClassBCredits(
+      idleslopeA: 0, idleslopeB: 1000, sendslopeB: -1000, linkSpeed: 0,
+      frameNonSr: 1500, maxFrameSizeA: 0, maxFrameSizeB: 100
+    )) { XCTAssertEqual($0 as? MRPError, .invalidLinkSpeed) }
+    XCTAssertThrowsError(try MockBridge.calcClassBCredits(
+      idleslopeA: 1_000_000, idleslopeB: 0, sendslopeB: -1_000_000, linkSpeed: 1_000_000,
+      frameNonSr: 1500, maxFrameSizeA: 100, maxFrameSizeB: 0
+    )) { XCTAssertEqual($0 as? MRPError, .invalidLinkSpeed) }
+  }
+
+  // recomputing the shaper on a port whose link speed reads 0 reports failure instead of crashing
+  func testAdjustCreditBasedShaperWithZeroLinkSpeedThrows() async throws {
+    let port = MockPort(id: 0, linkSpeed: 0)
+    let bridge = MockBridge(ports: [port], recorder: MRPTestRecorder())
+    let controller = try await MRPController(
+      bridge: bridge, logger: Logger(label: "com.padl.MRPTests.cbsZeroLinkSpeed")
+    )
+    let msrp = try await MSRPApplication(controller: controller)
+    try await msrp.didAdd(contextIdentifier: MAPBaseSpanningTreeContext, with: [port])
+    let portState = try await msrp.withPortState(port: port) { $0 }
+    do {
+      try await bridge.adjustCreditBasedShaper(
+        application: msrp, port: port, portState: portState,
+        streams: [.A: [MSRPTSpec(maxFrameSize: 224, maxIntervalFrames: 1)]]
+      )
+      XCTFail("a zero link speed must fail the shaper update")
+    } catch {
+      XCTAssertEqual(error as? MRPError, .invalidLinkSpeed)
+    }
+    _ = controller
+  }
+
+  // a received ServiceRequirement vector longer than the value space is rejected, not trapped
+  func testMMRPServiceRequirementMakeValueRejectsOutOfRange() throws {
+    XCTAssertEqual(
+      try MMRPServiceRequirementValue.allGroups.makeValue(relativeTo: 1), .allUnregisteredGroups
+    )
+    for index: UInt64 in [2, 255, 256, 1 << 32] {
+      XCTAssertThrowsError(try MMRPServiceRequirementValue.allGroups.makeValue(relativeTo: index))
+      XCTAssertThrowsError(
+        try MMRPServiceRequirementValue.allUnregisteredGroups.makeValue(relativeTo: index)
+      )
+    }
+  }
+
+  func testCBSParametersClassA() throws {
     // Test CBS parameter calculations for Class A with specific values
     // idleslope: 20 Mbps, transmission rate: 1 Gbps, max interfering frame: 1500 bytes
     let idleslopeA = 20000 // kbps (20 Mbps)
@@ -2310,7 +2369,7 @@ final class MRPTests: XCTestCase {
     let frameNonSr = 1500 // Maximum interfering frame size
     let maxFrameSizeA = UInt16(1500) // Maximum frame size for the stream
 
-    let (hicredit, locredit) = MockBridge.calcClassACredits(
+    let (hicredit, locredit) = try MockBridge.calcClassACredits(
       idleslopeA: idleslopeA,
       sendslopeA: sendslopeA,
       linkSpeed: linkSpeed,
@@ -3280,6 +3339,27 @@ final class MRPTests: XCTestCase {
       await recorder.fdbRegister.contains { _isEqualMacAddress($0.mac, group) }
     }
     XCTAssertTrue(registered, "MMRP join indication must register the group address")
+    _ = controller
+  }
+
+  // a ServiceRequirement vector with NumberOfValues > 256 must not trap expanding its values
+  func testMMRPServiceRequirementLongVectorDoesNotTrap() async throws {
+    let (controller, mmrp, _) = try await _makeMMRP(portIDs: [0])
+    let message = Message(
+      attributeType: MMRPAttributeType.serviceRequirement.rawValue,
+      attributeList: [VectorAttribute(
+        leaveAllEvent: .NullLeaveAllEvent,
+        firstValue: AnyValue(MMRPServiceRequirementValue.allUnregisteredGroups),
+        attributeEvents: Array(repeating: .JoinIn, count: 300),
+        applicationEvents: nil
+      )]
+    )
+    try await mmrp.rx(
+      pdu: MRPDU(protocolVersion: 0, messages: [message]),
+      for: MAPBaseSpanningTreeContext,
+      from: MockPort(id: 0),
+      sourceMacAddress: [0x02, 0x00, 0x00, 0x00, 0x00, 0x0A]
+    )
     _ = controller
   }
 
