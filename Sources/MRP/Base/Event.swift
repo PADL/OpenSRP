@@ -162,27 +162,32 @@ public struct EventCounters<A: Application>: Sendable {
   var didReceiveLeaveAllMessage = false
   var didReceiveLeaveMessage = false
 
-  // clause 10.6: count messages received and sent
-  mutating func count(context: EventContext<A>, attributeEvent: AttributeEvent?) {
-    if context.event._r {
-      didReceiveLeaveMessage = context.event == .rLv
-      didReceiveLeaveAllMessage = context.event == .rLA
-      if context.event == .rJoinIn {
-        joinInMessagesReceived += 1
-      }
+  // clause 10.6: count messages received from a peer
+  mutating func countReceived(context: EventContext<A>) {
+    guard context.event._r, context.eventSource == .peer else { return }
+    switch context.event {
+    case .rJoinIn:
+      joinInMessagesReceived += 1
+    case .rLv:
+      didReceiveLeaveMessage = true
+    case .rLA:
+      didReceiveLeaveAllMessage = true
+    default:
+      break
     }
+  }
 
-    if let attributeEvent {
-      switch attributeEvent {
-      case .New:
-        newMessagesSent += 1
-      case .JoinIn:
-        joinInMessagesSent += 1
-      case .JoinMt:
-        joinEmptyMessagesSent += 1
-      default:
-        break
-      }
+  // clause 10.6: count messages sent
+  mutating func countSent(attributeEvent: AttributeEvent) {
+    switch attributeEvent {
+    case .New:
+      newMessagesSent += 1
+    case .JoinIn:
+      joinInMessagesSent += 1
+    case .JoinMt:
+      joinEmptyMessagesSent += 1
+    default:
+      break
     }
   }
 }
