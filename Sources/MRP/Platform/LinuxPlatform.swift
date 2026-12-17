@@ -264,7 +264,10 @@ private func _getEthLinkSettingsCompat(
 
   linkSettings.cmd = UInt32(ETHTOOL_GLINKSETTINGS)
 
-  linkSettings.speed = UInt32(legacyLinkSettings.speed)
+  linkSettings.speed = LinuxPort._ethtoolCmdSpeed(
+    speed: legacyLinkSettings.speed,
+    speedHi: legacyLinkSettings.speed_hi
+  )
   linkSettings.duplex = legacyLinkSettings.duplex
   linkSettings.port = legacyLinkSettings.port
   linkSettings.phy_address = legacyLinkSettings.phy_address
@@ -448,7 +451,19 @@ public struct LinuxPort: Port, AVBPort, Sendable, CustomStringConvertible {
   }
 
   public var linkSpeed: UInt {
-    UInt(_getCurrentLinkState().linkSettings.0.speed) * 1000
+    Self._linkSpeedKbps(ethtoolSpeed: _getCurrentLinkState().linkSettings.0.speed)
+  }
+
+  // ethtool_cmd_speed(): the legacy ioctl splits the Mb/s speed across speed and speed_hi.
+  static func _ethtoolCmdSpeed(speed: UInt16, speedHi: UInt16) -> UInt32 {
+    UInt32(speedHi) << 16 | UInt32(speed)
+  }
+
+  // ethtool Mb/s to kb/s; SPEED_UNKNOWN (link down or unreported) is 0. Computed in 64 bits and
+  // clamped to Int.max so neither this nor callers' Int(linkSpeed) can trap on 32-bit.
+  static func _linkSpeedKbps(ethtoolSpeed: UInt32) -> UInt {
+    guard ethtoolSpeed != UInt32(bitPattern: SPEED_UNKNOWN) else { return 0 }
+    return UInt(Int(clamping: UInt64(ethtoolSpeed) * 1000))
   }
 
   public var isAvbCapable: Bool {
@@ -456,13 +471,12 @@ public struct LinuxPort: Port, AVBPort, Sendable, CustomStringConvertible {
     // capable (IEEE 802.1BA / 802.1Q 35.2.2.8.4)
     guard _rtnl.mtu <= AVBMaxFrameSize else { return false }
     let state = _getCurrentLinkState()
-    // The link must be up: a down or unreadable link carries no AVB traffic. It also reports
-    // DUPLEX_UNKNOWN / SPEED_UNKNOWN (the legacy ethtool path truncates the latter to 0xFFFF, so a
-    // speed range check alone would misread a dead port as a real link), so gate on it first.
+    // The link must be up: a down or unreadable link carries no AVB traffic.
     guard state.flags & IFF_RUNNING != 0 else { return false }
-    // A half-duplex or sub-100 Mb/s link cannot carry AVB traffic, so it is an SRP domain boundary
-    // port (IEEE 802.1BA-2011 §6.4 / Table 6.1).
-    guard state.linkSettings.0.duplex == DUPLEX_FULL, state.linkSettings.0.speed >= 100
+    // A half-duplex or sub-100 Mb/s (or unknown-speed) link cannot carry AVB traffic, so it is an
+    // SRP domain boundary port (IEEE 802.1BA-2011 §6.4 / Table 6.1).
+    guard state.linkSettings.0.duplex == DUPLEX_FULL,
+          Self._linkSpeedKbps(ethtoolSpeed: state.linkSettings.0.speed) >= 100_000
     else { return false }
     // TX/combined queue count gates the credit-based shaper: AVB needs queues for SR class A,
     // class B and best effort, so require more than two. A DSA switch port doesn't implement

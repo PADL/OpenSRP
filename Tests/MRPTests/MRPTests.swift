@@ -2378,6 +2378,19 @@ final class MRPTests: XCTestCase {
     XCTAssertEqual(srpPortTcMaxLatency(meanLinkDelayNs: 500, linkSpeedKbps: 0), 500)
   }
 
+  #if os(Linux)
+  // ethtool Mb/s to kb/s: SPEED_UNKNOWN (either ioctl) reads as 0, never a huge speed or a trap
+  func testLinuxPortLinkSpeedKbpsMapsUnknownToZero() {
+    XCTAssertEqual(LinuxPort._linkSpeedKbps(ethtoolSpeed: 0), 0)
+    XCTAssertEqual(LinuxPort._linkSpeedKbps(ethtoolSpeed: 1000), 1_000_000)
+    XCTAssertEqual(LinuxPort._linkSpeedKbps(ethtoolSpeed: 10000), 10_000_000)
+    XCTAssertEqual(LinuxPort._linkSpeedKbps(ethtoolSpeed: 0xFFFF_FFFF), 0)
+    let legacyUnknown = LinuxPort._ethtoolCmdSpeed(speed: 0xFFFF, speedHi: 0xFFFF)
+    XCTAssertEqual(LinuxPort._linkSpeedKbps(ethtoolSpeed: legacyUnknown), 0)
+    XCTAssertEqual(LinuxPort._ethtoolCmdSpeed(speed: 0x86A0, speedHi: 0x1), 100_000)
+  }
+  #endif
+
   // the latency terms are computed in 64 bits (armhf-safe) and saturate rather than trap
   func testSrpPortTcMaxLatencySaturatesInsteadOfTrapping() {
     XCTAssertEqual(
