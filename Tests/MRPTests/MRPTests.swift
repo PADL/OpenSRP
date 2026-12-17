@@ -3788,6 +3788,28 @@ final class MRPTests: XCTestCase {
     _ = controller
   }
 
+  // A VLAN context delivered before the base context (no base participant yet) must not mark
+  // the static VLAN as registered: adding the base context afterwards must still register it.
+  func testMVRPStaticVLANRegisteredWhenVLANContextAddedBeforeBase() async throws {
+    let recorder = MRPTestRecorder()
+    let ports: Set<MockPort> = [MockPort(id: 0, vlans: [2]), MockPort(id: 1, vlans: [2])]
+    let bridge = MockBridge(ports: ports, recorder: recorder)
+    let controller = try await MRPController(
+      bridge: bridge,
+      logger: Logger(label: "com.padl.MRPTests.mvrp"),
+      timerConfiguration: MRPTimerConfiguration(leaveTime: .seconds(1))
+    )
+    let mvrp = try await MVRPApplication(controller: controller)
+    try await mvrp.didAdd(contextIdentifier: MAPContextIdentifier(id: 2), with: ports)
+    try await mvrp.didAdd(contextIdentifier: MAPBaseSpanningTreeContext, with: ports)
+
+    let registered = await _isVLANRegistered(mvrp, vid: 2, port: 0)
+    XCTAssertTrue(registered, "static VID 2 must be registered once the base context is added")
+    let declared = await _isVLANDeclared(mvrp, vid: 2, port: 1)
+    XCTAssertTrue(declared, "static VID 2 must be declared on the other port")
+    _ = controller
+  }
+
   // A statically-configured VLAN in the exclusion set is neither registered nor declared.
   func testMVRPExcludedStaticVLANNotRegistered() async throws {
     let (controller, mvrp, _) = try await _makeMVRP(portIDs: [0, 1], exclusions: [VLAN(vid: 2)])
