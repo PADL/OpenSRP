@@ -9,10 +9,18 @@ src="$(git_checkout mstpd "$MSTPD_GIT" "$MSTPD_REF")"
 VER="$(resolve_version "$src" "${MSTPD_BASE_VERSION:-0.2.0}")"
 msg "Building mstpd ($DEB_ARCH) version $VER"
 
-# mstpd is autotools-based: generate configure, then cross-configure + build.
+# mstpd links libmnl; supply the target-arch library from ports.ubuntu.com.
+overlay="$WORK_DIR/mstpd-sysroot"
+rm -rf "$overlay"; mkdir -p "$overlay"
+fetch_ports_debs "$overlay" libmnl0 libmnl-dev
+INCDIR="$overlay/usr/include"
+LIBDIR="$overlay/usr/lib/$CROSS_TRIPLE"
+
+# Always regenerate configure: a stale one from an older checkout can fail.
 ( cd "$src"
-  [ -x configure ] || ./autogen.sh
-  ./configure --host="$CROSS_TRIPLE" CC="${CROSS_COMPILE}gcc"
+  ./autogen.sh
+  ./configure --host="$CROSS_TRIPLE" CC="${CROSS_COMPILE}gcc" \
+    LIBMNL_CFLAGS="-I$INCDIR" LIBMNL_LIBS="-L$LIBDIR -lmnl"
   make clean >/dev/null 2>&1 || true
   make -j"$(nproc)"
 )
@@ -26,6 +34,6 @@ install -D -m0755 "$src/mstpctl" "$stage/usr/sbin/mstpctl"
 install -D -m0644 "$SWIFTMRP_DIR/Configs/mstpd.service" \
   "$stage/lib/systemd/system/mstpd.service"
 
-build_deb mstpd "$VER" "$stage" "libc6" \
+build_deb mstpd "$VER" "$stage" "libc6, libmnl0" \
   "Multiple Spanning Tree Protocol daemon (mstpd) and mstpctl" \
   mstpd.service
