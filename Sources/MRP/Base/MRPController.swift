@@ -255,21 +255,26 @@ public actor MRPController<P: Port>: Service, CustomStringConvertible, Sendable 
         "applying context identifier changes prior to \(isNewPort ? "adding" : "updating") port \(port): removed \(removedContextIdentifiers) updated \(updatedContextIdentifiers) added \(addedContextIdentifiers)"
       )
 
-    for contextIdentifier in removedContextIdentifiers {
+    for contextIdentifier in _sorted(removedContextIdentifiers) {
       try await _didRemove(contextIdentifier: contextIdentifier, with: [port])
     }
 
-    for contextIdentifier in updatedContextIdentifiers
-      .union(isNewPort ? [] : [MAPBaseSpanningTreeContext])
+    for contextIdentifier in (isNewPort ? [] : [MAPBaseSpanningTreeContext]) +
+      _sorted(updatedContextIdentifiers)
     {
       try await _didUpdate(contextIdentifier: contextIdentifier, with: [port])
     }
 
-    for contextIdentifier in addedContextIdentifiers
-      .union(isNewPort ? [MAPBaseSpanningTreeContext] : [])
+    // base context first, so VLAN context observers find the port's base participant
+    for contextIdentifier in (isNewPort ? [MAPBaseSpanningTreeContext] : []) +
+      _sorted(addedContextIdentifiers)
     {
       try await _didAdd(contextIdentifier: contextIdentifier, with: [port])
     }
+  }
+
+  private func _sorted(_ contextIdentifiers: Set<MAPContextIdentifier>) -> [MAPContextIdentifier] {
+    contextIdentifiers.sorted { $0.id < $1.id }
   }
 
   private func _applyContextIdentifierChanges(beforeRemoving port: P) async throws {
@@ -282,7 +287,8 @@ public actor MRPController<P: Port>: Service, CustomStringConvertible, Sendable 
         "applying context identifier changes prior to removing port \(port): \(removedContextIdentifiers)"
       )
 
-    for contextIdentifier in [MAPBaseSpanningTreeContext] + removedContextIdentifiers {
+    // base context last, mirroring the add order
+    for contextIdentifier in _sorted(removedContextIdentifiers) + [MAPBaseSpanningTreeContext] {
       try await _didRemove(contextIdentifier: contextIdentifier, with: [port])
     }
   }

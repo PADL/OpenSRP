@@ -416,12 +416,18 @@ extension MVRPApplication {
     let current = _staticVIDs[port.id] ?? []
     for vlan in desired.subtracting(current) {
       _logger.debug("MVRP: statically registering VLAN \(vlan.vid) on port \(port)")
-      try? administrativelyRegister(
-        attributeType: MVRPAttributeType.vid.rawValue,
-        attributeValue: vlan,
-        on: port,
-        for: MAPBaseSpanningTreeContext
-      )
+      do {
+        try administrativelyRegister(
+          attributeType: MVRPAttributeType.vid.rawValue,
+          attributeValue: vlan,
+          on: port,
+          for: MAPBaseSpanningTreeContext
+        )
+      } catch {
+        // not recorded as static, so a later call retries it
+        _logger.debug("MVRP: failed to register VLAN \(vlan.vid) on port \(port): \(error)")
+        desired.remove(vlan)
+      }
     }
     for vlan in current.subtracting(desired) {
       _logger.debug("MVRP: withdrawing static VLAN \(vlan.vid) on port \(port)")
