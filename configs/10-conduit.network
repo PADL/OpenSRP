@@ -1,0 +1,10 @@
+[Match]
+Name=eth1
+
+[Link]
+ActivationPolicy=always-up
+RequiredForOnline=degraded
+
+[Network]
+DHCP=no
+LinkLocalAddressing=no

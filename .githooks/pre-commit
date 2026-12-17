@@ -1,0 +1,14 @@
+#!/bin/sh
+# Format staged Rust files with rustfmt, then re-stage them.
+# Enable per clone: git config core.hooksPath .githooks
+
+command -v cargo >/dev/null 2>&1 || {
+	echo "pre-commit: cargo not found; skipping Rust formatting" >&2
+	exit 0
+}
+
+files=$(git diff --cached --name-only --diff-filter=ACMR | grep -E '\.rs$')
+[ -z "$files" ] && exit 0
+
+cargo fmt --all || exit 1
+printf '%s\n' "$files" | xargs git add

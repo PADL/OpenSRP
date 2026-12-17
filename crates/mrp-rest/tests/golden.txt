@@ -1,0 +1,1038 @@
+=== GET /api/device/api_version
+"0.0.0"
+=== GET /api/avb/mrp
+{
+  "port": [
+    {
+      "port_number": 1,
+      "port_name": "eth1",
+      "leave_time": 5000
+    },
+    {
+      "port_number": 2,
+      "port_name": "eth2",
+      "leave_time": 5000
+    },
+    {
+      "port_number": 3,
+      "port_name": "eth3",
+      "leave_time": 5000
+    }
+  ]
+}
+=== GET /api/avb/mrp/port
+[
+  {
+    "port_number": 1,
+    "port_name": "eth1",
+    "leave_time": 5000
+  },
+  {
+    "port_number": 2,
+    "port_name": "eth2",
+    "leave_time": 5000
+  },
+  {
+    "port_number": 3,
+    "port_name": "eth3",
+    "leave_time": 5000
+  }
+]
+=== GET /api/avb/mrp/port/1
+{
+  "port_number": 1,
+  "port_name": "eth1",
+  "leave_time": 5000
+}
+=== GET /api/avb/mrp/port/eth1/leave_time
+5000
+=== GET /api/avb/mrp/port/eth2/port_number
+2
+=== GET /api/avb/mvrp
+{
+  "port": [
+    {
+      "port_number": 1,
+      "port_name": "eth1",
+      "enabled": true,
+      "vlan": [
+        {
+          "vid": 2,
+          "registered": true,
+          "declared": true
+        }
+      ]
+    },
+    {
+      "port_number": 2,
+      "port_name": "eth2",
+      "enabled": true,
+      "vlan": [
+        {
+          "vid": 2,
+          "registered": true,
+          "declared": true
+        }
+      ]
+    },
+    {
+      "port_number": 3,
+      "port_name": "eth3",
+      "enabled": true,
+      "vlan": [
+        {
+          "vid": 2,
+          "registered": true,
+          "declared": true
+        }
+      ]
+    }
+  ]
+}
+=== GET /api/avb/mvrp/port
+[
+  {
+    "port_number": 1,
+    "port_name": "eth1",
+    "enabled": true,
+    "vlan": [
+      {
+        "vid": 2,
+        "registered": true,
+        "declared": true
+      }
+    ]
+  },
+  {
+    "port_number": 2,
+    "port_name": "eth2",
+    "enabled": true,
+    "vlan": [
+      {
+        "vid": 2,
+        "registered": true,
+        "declared": true
+      }
+    ]
+  },
+  {
+    "port_number": 3,
+    "port_name": "eth3",
+    "enabled": true,
+    "vlan": [
+      {
+        "vid": 2,
+        "registered": true,
+        "declared": true
+      }
+    ]
+  }
+]
+=== GET /api/avb/mvrp/port/1
+{
+  "port_number": 1,
+  "port_name": "eth1",
+  "enabled": true,
+  "vlan": [
+    {
+      "vid": 2,
+      "registered": true,
+      "declared": true
+    }
+  ]
+}
+=== GET /api/avb/mvrp/port/1/enabled
+true
+=== GET /api/avb/mvrp/port/eth1/port_number
+1
+=== GET /api/avb/mvrp/port/1/vlan
+[
+  {
+    "vid": 2,
+    "registered": true,
+    "declared": true
+  }
+]
+=== GET /api/avb/mvrp/port/1/vlan/2
+{
+  "vid": 2,
+  "registered": true,
+  "declared": true
+}
+=== GET /api/avb/mvrp/port/1/vlan/2/vid
+2
+=== GET /api/avb/mvrp/port/1/vlan/2/registered
+true
+=== GET /api/avb/mvrp/port/1/vlan/2/declared
+true
+=== GET /api/avb/mmrp
+{
+  "port": [
+    {
+      "port_number": 1,
+      "port_name": "eth1",
+      "enabled": true,
+      "mac": [
+        {
+          "mac": "91:e0:f0:00:fe:01",
+          "registered": true,
+          "declared": false
+        }
+      ]
+    },
+    {
+      "port_number": 2,
+      "port_name": "eth2",
+      "enabled": true,
+      "mac": [
+        {
+          "mac": "91:e0:f0:00:fe:01",
+          "registered": false,
+          "declared": true
+        }
+      ]
+    },
+    {
+      "port_number": 3,
+      "port_name": "eth3",
+      "enabled": true,
+      "mac": [
+        {
+          "mac": "91:e0:f0:00:fe:01",
+          "registered": false,
+          "declared": true
+        }
+      ]
+    }
+  ]
+}
+=== GET /api/avb/mmrp/port
+[
+  {
+    "port_number": 1,
+    "port_name": "eth1",
+    "enabled": true,
+    "mac": [
+      {
+        "mac": "91:e0:f0:00:fe:01",
+        "registered": true,
+        "declared": false
+      }
+    ]
+  },
+  {
+    "port_number": 2,
+    "port_name": "eth2",
+    "enabled": true,
+    "mac": [
+      {
+        "mac": "91:e0:f0:00:fe:01",
+        "registered": false,
+        "declared": true
+      }
+    ]
+  },
+  {
+    "port_number": 3,
+    "port_name": "eth3",
+    "enabled": true,
+    "mac": [
+      {
+        "mac": "91:e0:f0:00:fe:01",
+        "registered": false,
+        "declared": true
+      }
+    ]
+  }
+]
+=== GET /api/avb/mmrp/port/eth1
+{
+  "port_number": 1,
+  "port_name": "eth1",
+  "enabled": true,
+  "mac": [
+    {
+      "mac": "91:e0:f0:00:fe:01",
+      "registered": true,
+      "declared": false
+    }
+  ]
+}
+=== GET /api/avb/mmrp/port/eth1/enabled
+true
+=== GET /api/avb/mmrp/port/eth1/port_number
+1
+=== GET /api/avb/mmrp/port/eth1/mac
+[
+  {
+    "mac": "91:e0:f0:00:fe:01",
+    "registered": true,
+    "declared": false
+  }
+]
+=== GET /api/avb/mmrp/port/eth1/mac/91:e0:f0:00:fe:01
+{
+  "mac": "91:e0:f0:00:fe:01",
+  "registered": true,
+  "declared": false
+}
+=== GET /api/avb/mmrp/port/eth1/mac/91:E0:F0:00:FE:01/mac
+"91:e0:f0:00:fe:01"
+=== GET /api/avb/mmrp/port/eth1/mac/91:e0:f0:00:fe:01/registered
+true
+=== GET /api/avb/mmrp/port/eth1/mac/91:e0:f0:00:fe:01/declared
+false
+=== GET /api/avb/msrp
+{
+  "ignore_as_capable": false,
+  "max_talker_attributes": 150,
+  "port": [
+    {
+      "enabled": true,
+      "talker": [
+        {
+          "stream_id": "0000000000000001",
+          "accumulated_latency": 1000,
+          "destination": "91:e0:f0:00:00:01",
+          "registered": true,
+          "declared": false
+        }
+      ],
+      "talker_failed": [
+        {
+          "stream_id": "0000000000000002",
+          "failure_code": 1,
+          "failure_reason": "insufficientBandwidth",
+          "system_id": "0000000000001234",
+          "accumulated_latency": 126000,
+          "destination": "91:e0:f0:00:00:01",
+          "registered": false,
+          "declared": true
+        }
+      ],
+      "listener": [
+        {
+          "stream_id": "0000000000000001",
+          "type": "ready",
+          "registered": false,
+          "declared": true
+        }
+      ],
+      "sr_class": {
+        "a": {
+          "delta_bandwidth": 75,
+          "present": true,
+          "domain_boundary_port": false,
+          "vid": 2,
+          "sr_class_id": 6,
+          "priority": 3,
+          "oper_idle_slope": 6848000,
+          "_applicant_state": "QA",
+          "_registrar_state": "IN"
+        },
+        "b": {
+          "delta_bandwidth": 0,
+          "present": false,
+          "domain_boundary_port": false,
+          "vid": 2,
+          "sr_class_id": 5,
+          "priority": 2,
+          "oper_idle_slope": 0,
+          "_applicant_state": "QA",
+          "_registrar_state": "IN"
+        }
+      },
+      "port_number": 1,
+      "port_name": "eth1",
+      "transmit_rate": 6848,
+      "as_capable": true,
+      "forwarding": true
+    },
+    {
+      "enabled": true,
+      "talker": [
+        {
+          "stream_id": "0000000000000001",
+          "accumulated_latency": 126000,
+          "destination": "91:e0:f0:00:00:01",
+          "registered": false,
+          "declared": true
+        }
+      ],
+      "talker_failed": [
+        {
+          "stream_id": "0000000000000002",
+          "failure_code": 1,
+          "failure_reason": "insufficientBandwidth",
+          "system_id": "0000000000001234",
+          "accumulated_latency": 126000,
+          "destination": "91:e0:f0:00:00:01",
+          "registered": false,
+          "declared": true
+        }
+      ],
+      "listener": [
+        {
+          "stream_id": "0000000000000001",
+          "type": "ready",
+          "registered": true,
+          "declared": false
+        }
+      ],
+      "sr_class": {
+        "a": {
+          "delta_bandwidth": 75,
+          "present": true,
+          "domain_boundary_port": false,
+          "vid": 2,
+          "sr_class_id": 6,
+          "priority": 3,
+          "oper_idle_slope": 6848000,
+          "_applicant_state": "QA",
+          "_registrar_state": "IN"
+        },
+        "b": {
+          "delta_bandwidth": 0,
+          "present": false,
+          "domain_boundary_port": false,
+          "vid": 2,
+          "sr_class_id": 5,
+          "priority": 2,
+          "oper_idle_slope": 0,
+          "_applicant_state": "QA",
+          "_registrar_state": "IN"
+        }
+      },
+      "port_number": 2,
+      "port_name": "eth2",
+      "transmit_rate": 0,
+      "as_capable": true,
+      "forwarding": true
+    },
+    {
+      "enabled": true,
+      "talker": [
+        {
+          "stream_id": "0000000000000001",
+          "accumulated_latency": 126000,
+          "destination": "91:e0:f0:00:00:01",
+          "registered": false,
+          "declared": true
+        }
+      ],
+      "talker_failed": [
+        {
+          "stream_id": "0000000000000002",
+          "failure_code": 1,
+          "failure_reason": "insufficientBandwidth",
+          "system_id": "0000000000001234",
+          "accumulated_latency": 1000,
+          "destination": "91:e0:f0:00:00:01",
+          "registered": true,
+          "declared": false
+        }
+      ],
+      "listener": [],
+      "sr_class": {
+        "a": {
+          "delta_bandwidth": 75,
+          "present": false,
+          "domain_boundary_port": true,
+          "vid": 2,
+          "sr_class_id": 6,
+          "priority": 3,
+          "oper_idle_slope": 0,
+          "_applicant_state": "QA",
+          "_registrar_state": "MT"
+        },
+        "b": {
+          "delta_bandwidth": 0,
+          "present": false,
+          "domain_boundary_port": true,
+          "vid": 2,
+          "sr_class_id": 5,
+          "priority": 2,
+          "oper_idle_slope": 0,
+          "_applicant_state": "QA",
+          "_registrar_state": "MT"
+        }
+      },
+      "port_number": 3,
+      "port_name": "eth3",
+      "transmit_rate": 0,
+      "as_capable": true,
+      "forwarding": true
+    }
+  ],
+  "stream": [
+    {
+      "stream_id": "0000000000000001",
+      "vid": 2,
+      "priority": 3,
+      "bandwidth": 6848,
+      "destination": "91:e0:f0:00:00:01",
+      "rank": "emergency",
+      "talker": {
+        "port_number": 1,
+        "port_name": "eth1",
+        "type": "talker_advertise"
+      },
+      "listener": [
+        {
+          "port_number": 2,
+          "port_name": "eth2",
+          "connected": true,
+          "type": "ready",
+          "stream_age": 66
+        }
+      ]
+    },
+    {
+      "stream_id": "0000000000000002",
+      "vid": 2,
+      "priority": 3,
+      "bandwidth": 0,
+      "destination": "91:e0:f0:00:00:01",
+      "rank": "emergency",
+      "talker": {
+        "port_number": 3,
+        "port_name": "eth3",
+        "type": "talker_failed"
+      },
+      "listener": []
+    }
+  ]
+}
+=== GET /api/avb/msrp/ignore_as_capable
+false
+=== GET /api/avb/msrp/max_talker_attributes
+150
+=== GET /api/avb/msrp/port
+[
+  {
+    "enabled": true,
+    "talker": [
+      {
+        "stream_id": "0000000000000001",
+        "accumulated_latency": 1000,
+        "destination": "91:e0:f0:00:00:01",
+        "registered": true,
+        "declared": false
+      }
+    ],
+    "talker_failed": [
+      {
+        "stream_id": "0000000000000002",
+        "failure_code": 1,
+        "failure_reason": "insufficientBandwidth",
+        "system_id": "0000000000001234",
+        "accumulated_latency": 126000,
+        "destination": "91:e0:f0:00:00:01",
+        "registered": false,
+        "declared": true
+      }
+    ],
+    "listener": [
+      {
+        "stream_id": "0000000000000001",
+        "type": "ready",
+        "registered": false,
+        "declared": true
+      }
+    ],
+    "sr_class": {
+      "a": {
+        "delta_bandwidth": 75,
+        "present": true,
+        "domain_boundary_port": false,
+        "vid": 2,
+        "sr_class_id": 6,
+        "priority": 3,
+        "oper_idle_slope": 6848000,
+        "_applicant_state": "QA",
+        "_registrar_state": "IN"
+      },
+      "b": {
+        "delta_bandwidth": 0,
+        "present": false,
+        "domain_boundary_port": false,
+        "vid": 2,
+        "sr_class_id": 5,
+        "priority": 2,
+        "oper_idle_slope": 0,
+        "_applicant_state": "QA",
+        "_registrar_state": "IN"
+      }
+    },
+    "port_number": 1,
+    "port_name": "eth1",
+    "transmit_rate": 6848,
+    "as_capable": true,
+    "forwarding": true
+  },
+  {
+    "enabled": true,
+    "talker": [
+      {
+        "stream_id": "0000000000000001",
+        "accumulated_latency": 126000,
+        "destination": "91:e0:f0:00:00:01",
+        "registered": false,
+        "declared": true
+      }
+    ],
+    "talker_failed": [
+      {
+        "stream_id": "0000000000000002",
+        "failure_code": 1,
+        "failure_reason": "insufficientBandwidth",
+        "system_id": "0000000000001234",
+        "accumulated_latency": 126000,
+        "destination": "91:e0:f0:00:00:01",
+        "registered": false,
+        "declared": true
+      }
+    ],
+    "listener": [
+      {
+        "stream_id": "0000000000000001",
+        "type": "ready",
+        "registered": true,
+        "declared": false
+      }
+    ],
+    "sr_class": {
+      "a": {
+        "delta_bandwidth": 75,
+        "present": true,
+        "domain_boundary_port": false,
+        "vid": 2,
+        "sr_class_id": 6,
+        "priority": 3,
+        "oper_idle_slope": 6848000,
+        "_applicant_state": "QA",
+        "_registrar_state": "IN"
+      },
+      "b": {
+        "delta_bandwidth": 0,
+        "present": false,
+        "domain_boundary_port": false,
+        "vid": 2,
+        "sr_class_id": 5,
+        "priority": 2,
+        "oper_idle_slope": 0,
+        "_applicant_state": "QA",
+        "_registrar_state": "IN"
+      }
+    },
+    "port_number": 2,
+    "port_name": "eth2",
+    "transmit_rate": 0,
+    "as_capable": true,
+    "forwarding": true
+  },
+  {
+    "enabled": true,
+    "talker": [
+      {
+        "stream_id": "0000000000000001",
+        "accumulated_latency": 126000,
+        "destination": "91:e0:f0:00:00:01",
+        "registered": false,
+        "declared": true
+      }
+    ],
+    "talker_failed": [
+      {
+        "stream_id": "0000000000000002",
+        "failure_code": 1,
+        "failure_reason": "insufficientBandwidth",
+        "system_id": "0000000000001234",
+        "accumulated_latency": 1000,
+        "destination": "91:e0:f0:00:00:01",
+        "registered": true,
+        "declared": false
+      }
+    ],
+    "listener": [],
+    "sr_class": {
+      "a": {
+        "delta_bandwidth": 75,
+        "present": false,
+        "domain_boundary_port": true,
+        "vid": 2,
+        "sr_class_id": 6,
+        "priority": 3,
+        "oper_idle_slope": 0,
+        "_applicant_state": "QA",
+        "_registrar_state": "MT"
+      },
+      "b": {
+        "delta_bandwidth": 0,
+        "present": false,
+        "domain_boundary_port": true,
+        "vid": 2,
+        "sr_class_id": 5,
+        "priority": 2,
+        "oper_idle_slope": 0,
+        "_applicant_state": "QA",
+        "_registrar_state": "MT"
+      }
+    },
+    "port_number": 3,
+    "port_name": "eth3",
+    "transmit_rate": 0,
+    "as_capable": true,
+    "forwarding": true
+  }
+]
+=== GET /api/avb/msrp/port/eth2
+{
+  "enabled": true,
+  "talker": [
+    {
+      "stream_id": "0000000000000001",
+      "accumulated_latency": 126000,
+      "destination": "91:e0:f0:00:00:01",
+      "registered": false,
+      "declared": true
+    }
+  ],
+  "talker_failed": [
+    {
+      "stream_id": "0000000000000002",
+      "failure_code": 1,
+      "failure_reason": "insufficientBandwidth",
+      "system_id": "0000000000001234",
+      "accumulated_latency": 126000,
+      "destination": "91:e0:f0:00:00:01",
+      "registered": false,
+      "declared": true
+    }
+  ],
+  "listener": [
+    {
+      "stream_id": "0000000000000001",
+      "type": "ready",
+      "registered": true,
+      "declared": false
+    }
+  ],
+  "sr_class": {
+    "a": {
+      "delta_bandwidth": 75,
+      "present": true,
+      "domain_boundary_port": false,
+      "vid": 2,
+      "sr_class_id": 6,
+      "priority": 3,
+      "oper_idle_slope": 6848000,
+      "_applicant_state": "QA",
+      "_registrar_state": "IN"
+    },
+    "b": {
+      "delta_bandwidth": 0,
+      "present": false,
+      "domain_boundary_port": false,
+      "vid": 2,
+      "sr_class_id": 5,
+      "priority": 2,
+      "oper_idle_slope": 0,
+      "_applicant_state": "QA",
+      "_registrar_state": "IN"
+    }
+  },
+  "port_number": 2,
+  "port_name": "eth2",
+  "transmit_rate": 0,
+  "as_capable": true,
+  "forwarding": true
+}
+=== GET /api/avb/msrp/port/eth2/as_capable
+true
+=== GET /api/avb/msrp/port/eth2/enabled
+true
+=== GET /api/avb/msrp/port/eth2/forwarding
+true
+=== GET /api/avb/msrp/port/eth2/port_number
+2
+=== GET /api/avb/msrp/port/1/transmit_rate
+6848
+=== GET /api/avb/msrp/port/eth2/listener
+[
+  {
+    "stream_id": "0000000000000001",
+    "type": "ready",
+    "registered": true,
+    "declared": false
+  }
+]
+=== GET /api/avb/msrp/port/eth2/listener/1
+{
+  "stream_id": "0000000000000001",
+  "type": "ready",
+  "registered": true,
+  "declared": false
+}
+=== GET /api/avb/msrp/port/eth2/listener/0000000000000001/declared
+false
+=== GET /api/avb/msrp/port/eth2/listener/0000000000000001/registered
+true
+=== GET /api/avb/msrp/port/eth2/listener/0000000000000001/stream_id
+"0000000000000001"
+=== GET /api/avb/msrp/port/eth2/listener/0000000000000001/type
+"ready"
+=== GET /api/avb/msrp/port/eth2/sr_class
+{
+  "a": {
+    "delta_bandwidth": 75,
+    "present": true,
+    "domain_boundary_port": false,
+    "vid": 2,
+    "sr_class_id": 6,
+    "priority": 3,
+    "oper_idle_slope": 6848000,
+    "_applicant_state": "QA",
+    "_registrar_state": "IN"
+  },
+  "b": {
+    "delta_bandwidth": 0,
+    "present": false,
+    "domain_boundary_port": false,
+    "vid": 2,
+    "sr_class_id": 5,
+    "priority": 2,
+    "oper_idle_slope": 0,
+    "_applicant_state": "QA",
+    "_registrar_state": "IN"
+  }
+}
+=== GET /api/avb/msrp/port/eth2/sr_class/a
+{
+  "delta_bandwidth": 75,
+  "present": true,
+  "domain_boundary_port": false,
+  "vid": 2,
+  "sr_class_id": 6,
+  "priority": 3,
+  "oper_idle_slope": 6848000,
+  "_applicant_state": "QA",
+  "_registrar_state": "IN"
+}
+=== GET /api/avb/msrp/port/eth2/sr_class/a/delta_bandwidth
+75
+=== GET /api/avb/msrp/port/eth2/sr_class/a/domain_boundary_port
+false
+=== GET /api/avb/msrp/port/eth2/sr_class/a/present
+true
+=== GET /api/avb/msrp/port/eth2/sr_class/a/priority
+3
+=== GET /api/avb/msrp/port/eth2/sr_class/a/sr_class_id
+6
+=== GET /api/avb/msrp/port/eth2/sr_class/a/vid
+2
+=== GET /api/avb/msrp/port/eth3/sr_class/b
+{
+  "delta_bandwidth": 0,
+  "present": false,
+  "domain_boundary_port": true,
+  "vid": 2,
+  "sr_class_id": 5,
+  "priority": 2,
+  "oper_idle_slope": 0,
+  "_applicant_state": "QA",
+  "_registrar_state": "MT"
+}
+=== GET /api/avb/msrp/port/eth3/sr_class/b/domain_boundary_port
+true
+=== GET /api/avb/msrp/port/1/talker
+[
+  {
+    "stream_id": "0000000000000001",
+    "accumulated_latency": 1000,
+    "destination": "91:e0:f0:00:00:01",
+    "registered": true,
+    "declared": false
+  }
+]
+=== GET /api/avb/msrp/port/1/talker/1
+{
+  "stream_id": "0000000000000001",
+  "accumulated_latency": 1000,
+  "destination": "91:e0:f0:00:00:01",
+  "registered": true,
+  "declared": false
+}
+=== GET /api/avb/msrp/port/1/talker/1/accumulated_latency
+1000
+=== GET /api/avb/msrp/port/1/talker/1/declared
+false
+=== GET /api/avb/msrp/port/1/talker/1/destination
+"91:e0:f0:00:00:01"
+=== GET /api/avb/msrp/port/1/talker/1/registered
+true
+=== GET /api/avb/msrp/port/1/talker/1/stream_id
+"0000000000000001"
+=== GET /api/avb/msrp/port/3/talker_failed
+[
+  {
+    "stream_id": "0000000000000002",
+    "failure_code": 1,
+    "failure_reason": "insufficientBandwidth",
+    "system_id": "0000000000001234",
+    "accumulated_latency": 1000,
+    "destination": "91:e0:f0:00:00:01",
+    "registered": true,
+    "declared": false
+  }
+]
+=== GET /api/avb/msrp/port/3/talker_failed/2
+{
+  "stream_id": "0000000000000002",
+  "failure_code": 1,
+  "failure_reason": "insufficientBandwidth",
+  "system_id": "0000000000001234",
+  "accumulated_latency": 1000,
+  "destination": "91:e0:f0:00:00:01",
+  "registered": true,
+  "declared": false
+}
+=== GET /api/avb/msrp/port/3/talker_failed/2/accumulated_latency
+1000
+=== GET /api/avb/msrp/port/3/talker_failed/2/declared
+false
+=== GET /api/avb/msrp/port/3/talker_failed/2/destination
+"91:e0:f0:00:00:01"
+=== GET /api/avb/msrp/port/3/talker_failed/2/failure_code
+1
+=== GET /api/avb/msrp/port/3/talker_failed/2/failure_reason
+"insufficientBandwidth"
+=== GET /api/avb/msrp/port/3/talker_failed/2/registered
+true
+=== GET /api/avb/msrp/port/3/talker_failed/2/stream_id
+"0000000000000002"
+=== GET /api/avb/msrp/port/3/talker_failed/2/system_id
+"0000000000001234"
+=== GET /api/avb/msrp/stream
+[
+  {
+    "stream_id": "0000000000000001",
+    "vid": 2,
+    "priority": 3,
+    "bandwidth": 6848,
+    "destination": "91:e0:f0:00:00:01",
+    "rank": "emergency",
+    "talker": {
+      "port_number": 1,
+      "port_name": "eth1",
+      "type": "talker_advertise"
+    },
+    "listener": [
+      {
+        "port_number": 2,
+        "port_name": "eth2",
+        "connected": true,
+        "type": "ready",
+        "stream_age": 66
+      }
+    ]
+  },
+  {
+    "stream_id": "0000000000000002",
+    "vid": 2,
+    "priority": 3,
+    "bandwidth": 0,
+    "destination": "91:e0:f0:00:00:01",
+    "rank": "emergency",
+    "talker": {
+      "port_number": 3,
+      "port_name": "eth3",
+      "type": "talker_failed"
+    },
+    "listener": []
+  }
+]
+=== GET /api/avb/msrp/stream/1
+{
+  "stream_id": "0000000000000001",
+  "vid": 2,
+  "priority": 3,
+  "bandwidth": 6848,
+  "destination": "91:e0:f0:00:00:01",
+  "rank": "emergency",
+  "talker": {
+    "port_number": 1,
+    "port_name": "eth1",
+    "type": "talker_advertise"
+  },
+  "listener": [
+    {
+      "port_number": 2,
+      "port_name": "eth2",
+      "connected": true,
+      "type": "ready",
+      "stream_age": 66
+    }
+  ]
+}
+=== GET /api/avb/msrp/stream/0000000000000001/bandwidth
+6848
+=== GET /api/avb/msrp/stream/1/destination
+"91:e0:f0:00:00:01"
+=== GET /api/avb/msrp/stream/1/listener
+[
+  {
+    "port_number": 2,
+    "port_name": "eth2",
+    "connected": true,
+    "type": "ready",
+    "stream_age": 66
+  }
+]
+=== GET /api/avb/msrp/stream/1/priority
+3
+=== GET /api/avb/msrp/stream/1/rank
+"emergency"
+=== GET /api/avb/msrp/stream/1/stream_id
+"0000000000000001"
+=== GET /api/avb/msrp/stream/1/talker
+{
+  "port_number": 1,
+  "port_name": "eth1",
+  "type": "talker_advertise"
+}
+=== GET /api/avb/msrp/stream/1/talker/port_number
+1
+=== GET /api/avb/msrp/stream/1/talker/type
+"talker_advertise"
+=== GET /api/avb/msrp/stream/1/vid
+2
+=== GET /api/avb/msrp/stream/2
+{
+  "stream_id": "0000000000000002",
+  "vid": 2,
+  "priority": 3,
+  "bandwidth": 0,
+  "destination": "91:e0:f0:00:00:01",
+  "rank": "emergency",
+  "talker": {
+    "port_number": 3,
+    "port_name": "eth3",
+    "type": "talker_failed"
+  },
+  "listener": []
+}
+=== GET /api/avb/msrp/stream/1/listener/eth2
+{
+  "port_number": 2,
+  "port_name": "eth2",
+  "connected": true,
+  "type": "ready",
+  "stream_age": 66
+}
+=== GET /api/avb/msrp/stream/1/listener/eth2/connected
+true
+=== GET /api/avb/msrp/stream/1/listener/2/port_number
+2
+=== GET /api/avb/msrp/stream/1/listener/eth2/type
+"ready"

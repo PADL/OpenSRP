@@ -1,0 +1,41 @@
+[workspace]
+resolver = "3"
+members = [
+  "crates/mrp",
+  "crates/netlink",
+  "crates/pmc",
+  "crates/mstp",
+  "crates/mrp-linux",
+  "crates/mrp-rest",
+  "mrpd",
+]
+
+[workspace.package]
+version = "0.3.0"
+edition = "2024"
+license = "Apache-2.0"
+authors = ["PADL Software Pty Ltd"]
+repository = "https://github.com/PADL/OpenSRP"
+
+[workspace.dependencies]
+bitflags = "2"
+httparse = { version = "1", default-features = false }
+libc = "0.2"
+log = "0.4"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+mrp = { path = "crates/mrp" }
+netlink = { path = "crates/netlink" }
+pmc = { path = "crates/pmc" }
+mstp = { path = "crates/mstp" }
+mrp-linux = { path = "crates/mrp-linux" }
+mrp-rest = { path = "crates/mrp-rest" }
+
+# Size-first: Rust code and std are linked statically, libc dynamically.
+[profile.release]
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true
+debug = false

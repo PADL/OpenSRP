@@ -1,0 +1,28 @@
+[package]
+name = "mrp-linux"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+libc.workspace = true
+log.workspace = true
+mrp.workspace = true
+netlink.workspace = true
+pmc.workspace = true
+mstp.workspace = true
+mrp-rest = { workspace = true, optional = true }
+
+[features]
+# The read-only REST status API (Swift's RestAPI trait); off by default.
+rest-api = ["dep:mrp-rest"]
+
+[dev-dependencies]
+# tests always cover the REST server
+mrp-linux = { path = ".", features = ["rest-api"] }
+mrp-rest.workspace = true
+
+[[example]]
+name = "rest_mock"
+required-features = ["rest-api"]

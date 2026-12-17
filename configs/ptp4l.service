@@ -1,0 +1,26 @@
+[Unit]
+Description=Precision Time Protocol (PTP) service
+Documentation=man:ptp4l
+# Start only once networkd has applied the bridge/VLAN config (mrpd is ordered
+# After=ptp4l.service, so ptp4l must wait too). Reached without an IP on br0
+# via RequiredForOnline=degraded.
+After=network-online.target
+Wants=network-online.target
+PartOf=avb.target
+
+[Service]
+Type=simple
+# Interface list (INTERFACES) shared with mrpd; optional so ptp4l can also
+# run standalone with interfaces set another way.
+EnvironmentFile=-/etc/default/avb
+CPUSchedulingPolicy=fifo
+CPUSchedulingPriority=80
+ExecStartPre=/usr/bin/sh -c '/usr/bin/pgrep -x ptp0 | /usr/bin/xargs -I {} /usr/bin/chrt -f --pid 75 {}'
+# Interfaces are passed on the command line (-i) from $INTERFACES rather than
+# listed in gPTP.cfg, which carries only the [global] section.
+# Note: $$ defers expansion to the shell (systemd would otherwise eat $i, and
+# treat % as a unit specifier).
+ExecStart=/bin/sh -c 'a=""; for i in $$INTERFACES; do a="$$a -i $$i"; done; exec /usr/sbin/ptp4l -f /etc/gPTP.cfg -l 5 -m $$a'
+
+[Install]
+WantedBy=multi-user.target
