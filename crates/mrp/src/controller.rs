@@ -12,17 +12,18 @@ use crate::base::packet::Ieee802Packet;
 use crate::base::types::{MAP_BASE_SPANNING_TREE_CONTEXT, MapContextIdentifier, Vlan};
 use crate::base::value::{ApplicationCodec, AttributeValue};
 use crate::mmrp::{
-    MmrpApplication, MmrpAttributeType, MmrpBridge, MmrpServiceRequirement, MmrpValue,
+    MMRP_ETHER_TYPE, MmrpApplication, MmrpAttributeType, MmrpBridge, MmrpServiceRequirement,
+    MmrpValue,
 };
 use crate::model::{
     ApplicationSet, AttributeFilter, Context, Controller, MrpApplication, MrpError, MrpResult,
     ParticipantSet, PortId, Shared, StpPortState,
 };
 use crate::msrp::{
-    MsrpApplication, MsrpBridge, MsrpDeclarationType, MsrpPeers, MsrpStreamId, MsrpValue,
-    SrClassId, SrClassPriorityMap,
+    MSRP_ETHER_TYPE, MsrpApplication, MsrpBridge, MsrpDeclarationType, MsrpPeers, MsrpStreamId,
+    MsrpValue, SrClassId, SrClassPriorityMap,
 };
-use crate::mvrp::{MvrpApplication, MvrpBridge};
+use crate::mvrp::{MVRP_ETHER_TYPE, MvrpApplication, MvrpBridge};
 
 /// Read-only views of the other applications, handed to an application's hooks.
 #[derive(Debug, Clone, Copy, Default)]
@@ -53,32 +54,59 @@ pub struct Applications {
 /// The MRP controller over a bridge supporting every application.
 pub type MrpController<B> = Controller<B, Applications>;
 
-/// Runs `$body` for each present application with a context whose peers are the others.
+/// An enabled application, with the views of the others it may read.
+type WithPeers<'a, A> = Option<(&'a mut MrpApplication<A>, Peers<'a>)>;
+
+impl Applications {
+    fn mmrp_with_peers(&mut self) -> WithPeers<'_, MmrpApplication> {
+        let Self { mmrp, mvrp, .. } = self;
+        let peers = Peers {
+            mmrp: None,
+            mvrp: mvrp.as_ref(),
+        };
+        Some((mmrp.as_mut()?, peers))
+    }
+
+    fn mvrp_with_peers(&mut self) -> WithPeers<'_, MvrpApplication> {
+        let Self { mmrp, mvrp, .. } = self;
+        let peers = Peers {
+            mmrp: mmrp.as_ref(),
+            mvrp: None,
+        };
+        Some((mvrp.as_mut()?, peers))
+    }
+
+    fn msrp_with_peers(&mut self) -> WithPeers<'_, MsrpApplication> {
+        let Self { mmrp, mvrp, msrp } = self;
+        let peers = Peers {
+            mmrp: mmrp.as_ref(),
+            mvrp: mvrp.as_ref(),
+        };
+        Some((msrp.as_mut()?, peers))
+    }
+}
+
+/// Runs `$body` for each enabled application; they differ in type, hence a macro.
 macro_rules! each_application {
     ($apps:expr, $shared:expr, |$app:ident, $cx:ident| $body:expr) => {{
-        let Applications { mmrp, mvrp, msrp } = $apps;
-        if let Some($app) = mmrp.as_mut() {
-            let mut $cx = $shared.context(Peers {
-                mmrp: None,
-                mvrp: mvrp.as_ref(),
-            });
+        if let Some(($app, peers)) = $apps.mmrp_with_peers() {
+            let mut $cx = $shared.context(peers);
             $body;
         }
-        if let Some($app) = mvrp.as_mut() {
-            let mut $cx = $shared.context(Peers {
-                mmrp: mmrp.as_ref(),
-                mvrp: None,
-            });
+        if let Some(($app, peers)) = $apps.mvrp_with_peers() {
+            let mut $cx = $shared.context(peers);
             $body;
         }
-        if let Some($app) = msrp.as_mut() {
-            let mut $cx = $shared.context(Peers {
-                mmrp: mmrp.as_ref(),
-                mvrp: mvrp.as_ref(),
-            });
+        if let Some(($app, peers)) = $apps.msrp_with_peers() {
+            let mut $cx = $shared.context(peers);
             $body;
         }
     }};
+}
+
+/// The group address and EtherType an application receives on.
+fn address(logic: &impl ApplicationCodec) -> (Eui48, u16) {
+    (logic.group_address(), logic.ether_type())
 }
 
 fn log_error(name: &str, operation: &str, result: MrpResult<()>) {
@@ -89,17 +117,14 @@ fn log_error(name: &str, operation: &str, result: MrpResult<()>) {
 
 impl<B: MvrpBridge + MmrpBridge + MsrpBridge> ApplicationSet<B> for Applications {
     fn addresses(&self) -> Vec<(Eui48, u16)> {
-        let mut addresses = Vec::new();
-        if let Some(app) = &self.mmrp {
-            addresses.push((app.logic.group_address(), app.logic.ether_type()));
-        }
-        if let Some(app) = &self.mvrp {
-            addresses.push((app.logic.group_address(), app.logic.ether_type()));
-        }
-        if let Some(app) = &self.msrp {
-            addresses.push((app.logic.group_address(), app.logic.ether_type()));
-        }
-        addresses
+        [
+            self.mmrp.as_ref().map(|app| address(&app.logic)),
+            self.mvrp.as_ref().map(|app| address(&app.logic)),
+            self.msrp.as_ref().map(|app| address(&app.logic)),
+        ]
+        .into_iter()
+        .flatten()
+        .collect()
     }
 
     fn context_added(
@@ -172,35 +197,19 @@ impl<B: MvrpBridge + MmrpBridge + MsrpBridge> ApplicationSet<B> for Applications
         port: PortId,
         packet: &Ieee802Packet,
     ) -> MrpResult<()> {
-        let Applications { mmrp, mvrp, msrp } = self;
-        if let Some(app) = msrp.as_mut()
-            && packet.ether_type == app.logic.ether_type()
-        {
-            let mut cx = shared.context(Peers {
-                mmrp: mmrp.as_ref(),
-                mvrp: mvrp.as_ref(),
-            });
-            return app.rx(&mut cx, port, packet);
+        // a frame for an application that is not enabled is dropped
+        match packet.ether_type {
+            MMRP_ETHER_TYPE => self.mmrp_with_peers().map_or(Ok(()), |(app, peers)| {
+                app.rx(&mut shared.context(peers), port, packet)
+            }),
+            MVRP_ETHER_TYPE => self.mvrp_with_peers().map_or(Ok(()), |(app, peers)| {
+                app.rx(&mut shared.context(peers), port, packet)
+            }),
+            MSRP_ETHER_TYPE => self.msrp_with_peers().map_or(Ok(()), |(app, peers)| {
+                app.rx(&mut shared.context(peers), port, packet)
+            }),
+            _ => Ok(()),
         }
-        if let Some(app) = mmrp.as_mut()
-            && packet.ether_type == app.logic.ether_type()
-        {
-            let mut cx = shared.context(Peers {
-                mmrp: None,
-                mvrp: mvrp.as_ref(),
-            });
-            return app.rx(&mut cx, port, packet);
-        }
-        if let Some(app) = mvrp.as_mut()
-            && packet.ether_type == app.logic.ether_type()
-        {
-            let mut cx = shared.context(Peers {
-                mmrp: mmrp.as_ref(),
-                mvrp: None,
-            });
-            return app.rx(&mut cx, port, packet);
-        }
-        Ok(())
     }
 
     /// Every application gets the tick: MVRP/MMRP re-transmit (10.7.10).
@@ -323,13 +332,10 @@ impl<B: MvrpBridge + MmrpBridge + MsrpBridge> MrpController<B> {
         ) -> MrpResult<T>,
     ) -> MrpResult<T> {
         let (applications, mut shared) = self.split(now);
-        let Applications { mmrp, mvrp, .. } = applications;
-        let app = mmrp.as_mut().ok_or(MrpError::UnknownApplication)?;
-        let mut cx = shared.context(Peers {
-            mmrp: None,
-            mvrp: mvrp.as_ref(),
-        });
-        app.with(&mut cx, operation)
+        let (app, peers) = applications
+            .mmrp_with_peers()
+            .ok_or(MrpError::UnknownApplication)?;
+        app.with(&mut shared.context(peers), operation)
     }
 
     /// Runs an operation on MVRP, then its indications.
@@ -346,13 +352,10 @@ impl<B: MvrpBridge + MmrpBridge + MsrpBridge> MrpController<B> {
         ) -> MrpResult<T>,
     ) -> MrpResult<T> {
         let (applications, mut shared) = self.split(now);
-        let Applications { mmrp, mvrp, .. } = applications;
-        let app = mvrp.as_mut().ok_or(MrpError::UnknownApplication)?;
-        let mut cx = shared.context(Peers {
-            mmrp: mmrp.as_ref(),
-            mvrp: None,
-        });
-        app.with(&mut cx, operation)
+        let (app, peers) = applications
+            .mvrp_with_peers()
+            .ok_or(MrpError::UnknownApplication)?;
+        app.with(&mut shared.context(peers), operation)
     }
 
     /// ES_REGISTER_VLAN_MEMBER (11.2.3.3): MAD_Join.request on every port.
@@ -508,13 +511,10 @@ impl<B: MvrpBridge + MmrpBridge + MsrpBridge> MrpController<B> {
         ) -> MrpResult<T>,
     ) -> MrpResult<T> {
         let (applications, mut shared) = self.split(now);
-        let Applications { mmrp, mvrp, msrp } = applications;
-        let app = msrp.as_mut().ok_or(MrpError::UnknownApplication)?;
-        let mut cx = shared.context(Peers {
-            mmrp: mmrp.as_ref(),
-            mvrp: mvrp.as_ref(),
-        });
-        app.with(&mut cx, operation)
+        let (app, peers) = applications
+            .msrp_with_peers()
+            .ok_or(MrpError::UnknownApplication)?;
+        app.with(&mut shared.context(peers), operation)
     }
 
     /// The platform learned a changed 802.1AS asCapable for a port.
