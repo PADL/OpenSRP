@@ -226,7 +226,9 @@ fn test_link_delay_on_talker_only_port_does_not_replan() {
     assert_eq!(h.msrp_state(0).port_tc_max_latency(), None);
     let plans = common::recompute_count();
     for _ in 0..5 {
-        h.controller.port_latency_changed(h.now, PortId(0)).unwrap();
+        h.controller
+            .with_msrp(h.now, |msrp, cx| msrp.port_latency_changed(cx, PortId(0)))
+            .unwrap();
     }
     assert_eq!(common::recompute_count(), plans);
     // a port that declared with a provisional latency re-plans once measured
@@ -238,7 +240,9 @@ fn test_link_delay_on_talker_only_port_does_not_replan() {
     assert_eq!(h.msrp_state(1).port_tc_max_latency(), None);
     h.bridge_mut().ptp_not_ready.clear();
     let plans = common::recompute_count();
-    h.controller.port_latency_changed(h.now, PortId(1)).unwrap();
+    h.controller
+        .with_msrp(h.now, |msrp, cx| msrp.port_latency_changed(cx, PortId(1)))
+        .unwrap();
     assert!(common::recompute_count() > plans);
     assert!(h.msrp_state(1).port_tc_max_latency().is_some());
 }

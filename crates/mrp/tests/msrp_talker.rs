@@ -236,13 +236,17 @@ fn test_deregister_stream_withdraws_local_talker_declaration() {
     let mut h = Harness::recompute_msrp(&[0, 1]);
     let s = 0x0001_0000_0000_0052;
     h.controller
-        .register_stream(h.now, MsrpValue::TalkerAdvertise(local_talker(s)))
+        .with_msrp(h.now, |msrp, cx| {
+            msrp.register_stream(cx, &MsrpValue::TalkerAdvertise(local_talker(s)))
+        })
         .unwrap();
     assert!(
         h.wait(|h| h.is_declared(TalkerAdvertise, sid(s), 1)),
         "registerStream must declare the Talker attribute"
     );
-    h.controller.deregister_stream(h.now, sid(s)).unwrap();
+    h.controller
+        .with_msrp(h.now, |msrp, cx| msrp.deregister_stream(cx, sid(s)))
+        .unwrap();
     assert!(
         h.wait(|h| !h.is_declared(TalkerAdvertise, sid(s), 1)),
         "deregisterStream must withdraw the declared Talker attribute"
@@ -254,13 +258,17 @@ fn test_deregister_attach_withdraws_local_listener_declaration() {
     let mut h = Harness::recompute_msrp(&[0, 1]);
     let s = 0x0001_0000_0000_0053;
     h.controller
-        .register_attach(h.now, sid(s), MsrpDeclarationType::ListenerReady, None)
+        .with_msrp(h.now, |msrp, cx| {
+            msrp.register_attach(cx, sid(s), MsrpDeclarationType::ListenerReady, None)
+        })
         .unwrap();
     assert!(
         h.wait(|h| h.declared_listener_subtype(sid(s), 1) == Some(Ready)),
         "registerAttach must declare the Listener attribute"
     );
-    h.controller.deregister_attach(h.now, sid(s), None).unwrap();
+    h.controller
+        .with_msrp(h.now, |msrp, cx| msrp.deregister_attach(cx, sid(s), None))
+        .unwrap();
     assert!(
         h.wait(|h| h.declared_listener_subtype(sid(s), 1).is_none()),
         "deregisterAttach must withdraw the declared Listener attribute"
@@ -273,7 +281,9 @@ fn test_register_stream_advertise_to_failed_replaces_declaration() {
     let s = 0x0001_0000_0000_0057;
     let talker = local_talker(s);
     h.controller
-        .register_stream(h.now, MsrpValue::TalkerAdvertise(talker))
+        .with_msrp(h.now, |msrp, cx| {
+            msrp.register_stream(cx, &MsrpValue::TalkerAdvertise(talker))
+        })
         .unwrap();
     assert!(
         h.wait(|h| h.is_declared(TalkerAdvertise, sid(s), 0)),
@@ -284,7 +294,9 @@ fn test_register_stream_advertise_to_failed_replaces_declaration() {
         failure_code: TsnFailureCode::InsufficientBandwidth,
     };
     h.controller
-        .register_stream(h.now, MsrpValue::TalkerFailed(talker, failure))
+        .with_msrp(h.now, |msrp, cx| {
+            msrp.register_stream(cx, &MsrpValue::TalkerFailed(talker, failure))
+        })
         .unwrap();
     assert!(
         h.wait(|h| h.is_declared(TalkerFailed, sid(s), 0)
@@ -299,19 +311,18 @@ fn test_register_attach_listener_subtype_change_replaces() {
     let s = 0x0001_0000_0000_0058;
     let port = Some(mrp::model::PortId(1));
     h.controller
-        .register_attach(h.now, sid(s), MsrpDeclarationType::ListenerReady, port)
+        .with_msrp(h.now, |msrp, cx| {
+            msrp.register_attach(cx, sid(s), MsrpDeclarationType::ListenerReady, port)
+        })
         .unwrap();
     assert!(
         h.wait(|h| h.declared_listener_subtype(sid(s), 1) == Some(Ready)),
         "the Listener Ready must be declared"
     );
     h.controller
-        .register_attach(
-            h.now,
-            sid(s),
-            MsrpDeclarationType::ListenerAskingFailed,
-            port,
-        )
+        .with_msrp(h.now, |msrp, cx| {
+            msrp.register_attach(cx, sid(s), MsrpDeclarationType::ListenerAskingFailed, port)
+        })
         .unwrap();
     assert!(
         h.wait(|h| h.declared_listener_subtype(sid(s), 1) == Some(AskingFailed)),
@@ -549,7 +560,9 @@ fn declare_talker(h: &mut Harness, stream: u64, dest: Eui48) {
             ..TalkerSpec::default()
         },
     );
-    h.controller.register_stream(h.now, value).unwrap();
+    h.controller
+        .with_msrp(h.now, |msrp, cx| msrp.register_stream(cx, &value))
+        .unwrap();
 }
 
 #[test]

@@ -91,7 +91,9 @@ fn test_not_as_capable_port_is_boundary_and_fails_talkers() {
     assert_eq!(h.boundary(7, SrClassId::A), Some(false));
     assert!(h.declared_talker_advertise(sid(s), 7).is_some());
     h.bridge_mut().as_capable.insert(7, false);
-    h.controller.as_capable_changed(h.now, PortId(7)).unwrap();
+    h.controller
+        .with_msrp(h.now, |msrp, cx| msrp.as_capable_changed(cx, PortId(7)))
+        .unwrap();
     assert_eq!(h.boundary(7, SrClassId::A), Some(true));
     assert_eq!(
         h.declared_talker_failure_code(sid(s), 7),
@@ -111,7 +113,9 @@ fn test_notified_as_capable_change_replaces_periodic_resample() {
     let as_capable = |h: &Harness| h.msrp_state(7).as_capable();
 
     h.bridge_mut().as_capable.insert(7, false);
-    h.controller.as_capable_changed(h.now, PortId(7)).unwrap();
+    h.controller
+        .with_msrp(h.now, |msrp, cx| msrp.as_capable_changed(cx, PortId(7)))
+        .unwrap();
     assert!(
         h.wait(|h| as_capable(h) == Some(false)),
         "a notified asCapable change must reach the port state"
@@ -126,7 +130,9 @@ fn test_notified_as_capable_change_replaces_periodic_resample() {
         "the periodic tick must not resample a known notified value"
     );
 
-    h.controller.as_capable_changed(h.now, PortId(7)).unwrap();
+    h.controller
+        .with_msrp(h.now, |msrp, cx| msrp.as_capable_changed(cx, PortId(7)))
+        .unwrap();
     assert!(h.wait(|h| as_capable(h) == Some(true)));
 
     // a link flap invalidates the port state; no notification follows, so the tick samples it

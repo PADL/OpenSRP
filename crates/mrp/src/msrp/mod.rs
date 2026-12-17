@@ -14,6 +14,7 @@ mod display;
 mod domain;
 mod plan;
 mod port_state;
+mod service;
 mod types;
 mod view;
 

@@ -184,7 +184,9 @@ fn test_measured_latency_replaces_provisional_when_notified() {
     // the platform measures the link: only then is the stream re-planned
     h.bridge_mut().ptp_not_ready.remove(&1);
     h.bridge_mut().latency.insert(1, 100);
-    h.controller.port_latency_changed(h.now, PortId(1)).unwrap();
+    h.controller
+        .with_msrp(h.now, |msrp, cx| msrp.port_latency_changed(cx, PortId(1)))
+        .unwrap();
     let measured = |h: &Harness| {
         h.declared_talker_advertise(sid(s), 1)
             .map(|t| t.accumulated_latency)
@@ -196,7 +198,9 @@ fn test_measured_latency_replaces_provisional_when_notified() {
     let first = measured(&h);
     // once cached, a later delay change keeps the per-hop latency until invalidated
     h.bridge_mut().latency.insert(1, 900);
-    h.controller.port_latency_changed(h.now, PortId(1)).unwrap();
+    h.controller
+        .with_msrp(h.now, |msrp, cx| msrp.port_latency_changed(cx, PortId(1)))
+        .unwrap();
     h.advance_ms(1000);
     assert_eq!(measured(&h), first);
 }

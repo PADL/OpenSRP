@@ -312,7 +312,9 @@ fn mmrp_periodic_transmission_reasserts_declaration() {
     h.controller.enable_mmrp(MmrpApplication).unwrap();
     h.add_ports(vec![mock_port(0), mock_port(1)]);
     let group = Eui48([0x01, 0x00, 0x5E, 0x00, 0x00, 0x07]);
-    h.controller.register_mac_address(h.now, group).unwrap();
+    h.controller
+        .with_mmrp(h.now, |mmrp, cx| mmrp.register_mac_address(cx, group))
+        .unwrap();
     h.settle();
     let mut sent = h.bridge().tx_packets.len();
     for _ in 0..3 {

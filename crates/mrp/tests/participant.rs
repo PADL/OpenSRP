@@ -604,19 +604,21 @@ fn changed_declaration_is_sent_while_peer_registers_the_old_one() {
     h.settle();
     let now = h.now;
     h.controller
-        .with_msrp(now, |participants, logic, cx| {
-            let source = EventSource::Application;
-            participants.leave(logic, &mut cx.env, BASE, PortId(0), &old, source)?;
-            participants.join(
-                logic,
-                &mut cx.env,
-                BASE,
-                PortId(0),
-                None,
-                &new,
-                false,
-                source,
-            )
+        .with_msrp(now, |app, cx| {
+            app.with(cx, |participants, logic, cx| {
+                let source = EventSource::Application;
+                participants.leave(logic, &mut cx.env, BASE, PortId(0), &old, source)?;
+                participants.join(
+                    logic,
+                    &mut cx.env,
+                    BASE,
+                    PortId(0),
+                    None,
+                    &new,
+                    false,
+                    source,
+                )
+            })
         })
         .unwrap();
     let from = h.bridge().tx_packets.len();
@@ -640,17 +642,21 @@ fn changed_declaration_is_sent_while_peer_registers_the_old_one() {
 #[test]
 fn administrative_deregister_of_unfixed_attribute_propagates() {
     let mut h = mvrp(&[0, 1, 2]);
-    h.controller.register_vlan_member(h.now, Vlan(300)).unwrap();
+    h.controller
+        .with_mvrp(h.now, |mvrp, cx| mvrp.register_vlan_member(cx, Vlan(300)))
+        .unwrap();
     assert!(h.wait(|h| (0..3).all(|p| h.is_vlan_declared(300, p))));
     h.controller
-        .with_mvrp(h.now, |participants, logic, cx| {
-            participants.administratively_deregister(
-                &*logic,
-                &mut cx.env,
-                BASE,
-                PortId(0),
-                &Vlan(300),
-            )
+        .with_mvrp(h.now, |app, cx| {
+            app.with(cx, |participants, logic, cx| {
+                participants.administratively_deregister(
+                    &*logic,
+                    &mut cx.env,
+                    BASE,
+                    PortId(0),
+                    &Vlan(300),
+                )
+            })
         })
         .unwrap();
     assert!(h.wait(|h| !h.is_vlan_declared(300, 1) && !h.is_vlan_declared(300, 2)));

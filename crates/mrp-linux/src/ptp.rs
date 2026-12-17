@@ -517,12 +517,18 @@ impl Ptp {
     }
 
     pub fn handle_readable(&mut self, now: Duration, token: Token) {
-        if token == Token::PMC {
-            let events = self.client.handle_readable(now);
-            self.handle_events(events, false);
-        } else if let Some(s) = self.subscriber.as_mut() {
-            let events = s.handle_readable(now);
-            self.handle_events(events, true);
+        match token {
+            Token::PMC => {
+                let events = self.client.handle_readable(now);
+                self.handle_events(events, false);
+            }
+            Token::PMC_EVENTS => {
+                if let Some(subscriber) = self.subscriber.as_mut() {
+                    let events = subscriber.handle_readable(now);
+                    self.handle_events(events, true);
+                }
+            }
+            _ => {}
         }
     }
 

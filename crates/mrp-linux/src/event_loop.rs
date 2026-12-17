@@ -248,7 +248,10 @@ impl EventLoop {
             }
             PlatformEvent::VlanRegistrationChanged(id) => {
                 if c.mvrp().is_some() && c.port(id).is_some() {
-                    log_error("VLAN registration", c.vlan_registration_changed(now, id));
+                    log_error(
+                        "VLAN registration",
+                        c.with_mvrp(now, |mvrp, cx| mvrp.vlan_registration_changed(cx, id)),
+                    );
                 }
             }
             PlatformEvent::StpStatus(id, status) => c.stp_status_changed(now, id, status),
@@ -280,14 +283,22 @@ fn msrp_event(c: &mut Controller, now: Duration, event: MsrpEvent) {
     }
     match event {
         MsrpEvent::AsCapableChanged(port) if c.port(port).is_some() => {
-            log_error("asCapable change", c.as_capable_changed(now, port));
+            log_error(
+                "asCapable change",
+                c.with_msrp(now, |msrp, cx| msrp.as_capable_changed(cx, port)),
+            );
         }
         MsrpEvent::PortLatencyChanged(port) => {
-            log_error("link delay change", c.port_latency_changed(now, port));
+            log_error(
+                "link delay change",
+                c.with_msrp(now, |msrp, cx| msrp.port_latency_changed(cx, port)),
+            );
         }
         MsrpEvent::SrClassPriorityMapChanged { port, map, .. } => log_error(
             "SR class priority map change",
-            c.sr_class_priority_map_changed(now, port, map),
+            c.with_msrp(now, |msrp, cx| {
+                msrp.sr_class_priority_map_changed(cx, port, map)
+            }),
         ),
         MsrpEvent::AsCapableChanged(_) => {}
     }

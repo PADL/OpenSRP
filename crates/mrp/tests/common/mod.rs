@@ -583,7 +583,9 @@ impl Harness {
     pub fn report_vlans(&mut self, id: u32, vlans: &[u16], dynamic: &[u16]) {
         self.update_port(mock_port_with(id, None, vlans, dynamic));
         self.controller
-            .vlan_registration_changed(self.now, PortId(id))
+            .with_mvrp(self.now, |mvrp, cx| {
+                mvrp.vlan_registration_changed(cx, PortId(id))
+            })
             .unwrap();
     }
 
@@ -1004,15 +1006,17 @@ impl Harness {
     /// Swift `_setStpStates`: the forwarding-state hook, as the controller reports it.
     pub fn set_msrp_stp(&mut self, port: u32, state: StpPortState) {
         self.controller
-            .with_msrp(self.now, |participants, logic, cx| {
-                ApplicationHooks::forwarding_state_changed(
-                    logic,
-                    participants,
-                    cx,
-                    PortId(port),
-                    Some(state),
-                    BASE,
-                )
+            .with_msrp(self.now, |app, cx| {
+                app.with(cx, |participants, logic, cx| {
+                    ApplicationHooks::forwarding_state_changed(
+                        logic,
+                        participants,
+                        cx,
+                        PortId(port),
+                        Some(state),
+                        BASE,
+                    )
+                })
             })
             .unwrap();
     }
@@ -1031,9 +1035,11 @@ impl Harness {
     /// Swift `_streamDidUpdate`.
     pub fn recompute_stream(&mut self, stream: MsrpStreamId) {
         self.controller
-            .with_msrp(self.now, |_, logic, _| {
-                logic.request_recompute(stream);
-                Ok(())
+            .with_msrp(self.now, |app, cx| {
+                app.with(cx, |_, logic, _| {
+                    logic.request_recompute(stream);
+                    Ok(())
+                })
             })
             .unwrap();
     }
@@ -1041,8 +1047,10 @@ impl Harness {
     /// MSRP's periodic hook.
     pub fn msrp_periodic(&mut self) {
         self.controller
-            .with_msrp(self.now, |participants, logic, cx| {
-                ApplicationHooks::periodic(logic, participants, cx)
+            .with_msrp(self.now, |app, cx| {
+                app.with(cx, |participants, logic, cx| {
+                    ApplicationHooks::periodic(logic, participants, cx)
+                })
             })
             .unwrap();
     }
@@ -1059,7 +1067,10 @@ impl Harness {
 
     #[must_use]
     pub fn boundary(&self, port: u32, class: SrClassId) -> Option<bool> {
-        self.controller.is_srp_domain_boundary(PortId(port), class)
+        let is_end_station = self.controller.is_end_station();
+        self.controller
+            .msrp()?
+            .is_srp_domain_boundary(PortId(port), class, is_end_station)
     }
 
     #[must_use]

@@ -9,20 +9,14 @@ use log::error;
 
 use crate::base::eui48::Eui48;
 use crate::base::packet::Ieee802Packet;
-use crate::base::types::{MAP_BASE_SPANNING_TREE_CONTEXT, MapContextIdentifier, Vlan};
+use crate::base::types::{MAP_BASE_SPANNING_TREE_CONTEXT, MapContextIdentifier};
 use crate::base::value::{ApplicationCodec, AttributeValue};
-use crate::mmrp::{
-    MMRP_ETHER_TYPE, MmrpApplication, MmrpAttributeType, MmrpBridge, MmrpServiceRequirement,
-    MmrpValue,
-};
+use crate::mmrp::{MMRP_ETHER_TYPE, MmrpApplication, MmrpAttributeType, MmrpBridge, MmrpValue};
 use crate::model::{
-    ApplicationSet, AttributeFilter, Context, Controller, MrpApplication, MrpError, MrpResult,
-    ParticipantSet, PortId, Shared, StpPortState,
+    Application, ApplicationSet, AttributeFilter, Context, Controller, MrpApplication, MrpError,
+    MrpResult, PortId, Shared, StpPortState,
 };
-use crate::msrp::{
-    MSRP_ETHER_TYPE, MsrpApplication, MsrpBridge, MsrpDeclarationType, MsrpPeers, MsrpStreamId,
-    MsrpValue, SrClassId, SrClassPriorityMap,
-};
+use crate::msrp::{MSRP_ETHER_TYPE, MsrpApplication, MsrpBridge, MsrpPeers};
 use crate::mvrp::{MVRP_ETHER_TYPE, MvrpApplication, MvrpBridge};
 
 /// Read-only views of the other applications, handed to an application's hooks.
@@ -247,35 +241,52 @@ impl<B: MvrpBridge + MmrpBridge + MsrpBridge> ApplicationSet<B> for Applications
     }
 }
 
+/// One application's place in the set.
+type Slot<A> = fn(&mut Applications) -> &mut Option<MrpApplication<A>>;
+
 impl<B: MvrpBridge + MmrpBridge + MsrpBridge> MrpController<B> {
-    /// Registers MMRP; enable applications before adding ports.
-    ///
-    /// # Errors
-    /// `ApplicationAlreadyRegistered`, or the bridge's group-address error.
-    pub fn enable_mmrp(&mut self, logic: MmrpApplication) -> MrpResult<()> {
-        if self.applications().mmrp.is_some() {
+    fn enable<A: Application>(&mut self, slot: Slot<A>, logic: A) -> MrpResult<()> {
+        let (applications, shared) = self.split(Duration::ZERO);
+        let slot = slot(applications);
+        if slot.is_some() {
             return Err(MrpError::ApplicationAlreadyRegistered);
         }
-        self.bridge_mut()
+        shared
+            .bridge
             .register_group_address(logic.group_address(), logic.ether_type())
             .map_err(MrpError::bridge)?;
-        let (applications, _) = self.split(Duration::ZERO);
-        applications.mmrp = Some(MrpApplication::new(logic));
+        *slot = Some(MrpApplication::new(logic));
         Ok(())
     }
 
-    /// # Errors
-    /// `UnknownApplication` if MMRP is not registered.
-    pub fn disable_mmrp(&mut self) -> MrpResult<MrpApplication<MmrpApplication>> {
+    fn disable<A: Application>(&mut self, slot: Slot<A>) -> MrpResult<MrpApplication<A>> {
         let (applications, shared) = self.split(Duration::ZERO);
-        let app = applications
-            .mmrp
+        let app = slot(applications)
             .take()
             .ok_or(MrpError::UnknownApplication)?;
         let _ = shared
             .bridge
             .deregister_group_address(app.logic.group_address(), app.logic.ether_type());
         Ok(app)
+    }
+
+    fn with<A: Application, T>(
+        &mut self,
+        now: Duration,
+        select: for<'a> fn(&'a mut Applications) -> WithPeers<'a, A>,
+        operation: impl FnOnce(&mut MrpApplication<A>, &mut Context<'_, B, Peers<'_>>) -> MrpResult<T>,
+    ) -> MrpResult<T> {
+        let (applications, mut shared) = self.split(now);
+        let (app, peers) = select(applications).ok_or(MrpError::UnknownApplication)?;
+        operation(app, &mut shared.context(peers))
+    }
+
+    /// Registers MMRP; enable applications before adding ports.
+    ///
+    /// # Errors
+    /// `ApplicationAlreadyRegistered`, or the bridge's group-address error.
+    pub fn enable_mmrp(&mut self, logic: MmrpApplication) -> MrpResult<()> {
+        self.enable(|applications| &mut applications.mmrp, logic)
     }
 
     /// Registers MVRP; enable applications before adding ports.
@@ -283,29 +294,34 @@ impl<B: MvrpBridge + MmrpBridge + MsrpBridge> MrpController<B> {
     /// # Errors
     /// `ApplicationAlreadyRegistered`, or the bridge's group-address error.
     pub fn enable_mvrp(&mut self, logic: MvrpApplication) -> MrpResult<()> {
-        if self.applications().mvrp.is_some() {
-            return Err(MrpError::ApplicationAlreadyRegistered);
-        }
-        self.bridge_mut()
-            .register_group_address(logic.group_address(), logic.ether_type())
-            .map_err(MrpError::bridge)?;
-        let (applications, _) = self.split(Duration::ZERO);
-        applications.mvrp = Some(MrpApplication::new(logic));
-        Ok(())
+        self.enable(|applications| &mut applications.mvrp, logic)
+    }
+
+    /// Registers MSRP; enable MMRP first if talker pruning is wanted, and every application
+    /// before adding ports.
+    ///
+    /// # Errors
+    /// `ApplicationAlreadyRegistered`, or the bridge's group-address error.
+    pub fn enable_msrp(&mut self, logic: MsrpApplication) -> MrpResult<()> {
+        self.enable(|applications| &mut applications.msrp, logic)
+    }
+
+    /// # Errors
+    /// `UnknownApplication` if MMRP is not registered.
+    pub fn disable_mmrp(&mut self) -> MrpResult<MrpApplication<MmrpApplication>> {
+        self.disable(|applications| &mut applications.mmrp)
     }
 
     /// # Errors
     /// `UnknownApplication` if MVRP is not registered.
     pub fn disable_mvrp(&mut self) -> MrpResult<MrpApplication<MvrpApplication>> {
-        let (applications, shared) = self.split(Duration::ZERO);
-        let app = applications
-            .mvrp
-            .take()
-            .ok_or(MrpError::UnknownApplication)?;
-        let _ = shared
-            .bridge
-            .deregister_group_address(app.logic.group_address(), app.logic.ether_type());
-        Ok(app)
+        self.disable(|applications| &mut applications.mvrp)
+    }
+
+    /// # Errors
+    /// `UnknownApplication` if MSRP is not registered.
+    pub fn disable_msrp(&mut self) -> MrpResult<MrpApplication<MsrpApplication>> {
+        self.disable(|applications| &mut applications.msrp)
     }
 
     #[must_use]
@@ -318,7 +334,12 @@ impl<B: MvrpBridge + MmrpBridge + MsrpBridge> MrpController<B> {
         self.applications().mvrp.as_ref()
     }
 
-    /// Runs an operation on MMRP, then its indications.
+    #[must_use]
+    pub fn msrp(&self) -> Option<&MrpApplication<MsrpApplication>> {
+        self.applications().msrp.as_ref()
+    }
+
+    /// Runs an operation on MMRP with its context; see its service operations in `mmrp`.
     ///
     /// # Errors
     /// `UnknownApplication`, or the operation's error.
@@ -326,19 +347,14 @@ impl<B: MvrpBridge + MmrpBridge + MsrpBridge> MrpController<B> {
         &mut self,
         now: Duration,
         operation: impl FnOnce(
-            &mut ParticipantSet<MmrpValue>,
-            &mut MmrpApplication,
+            &mut MrpApplication<MmrpApplication>,
             &mut Context<'_, B, Peers<'_>>,
         ) -> MrpResult<T>,
     ) -> MrpResult<T> {
-        let (applications, mut shared) = self.split(now);
-        let (app, peers) = applications
-            .mmrp_with_peers()
-            .ok_or(MrpError::UnknownApplication)?;
-        app.with(&mut shared.context(peers), operation)
+        self.with(now, Applications::mmrp_with_peers, operation)
     }
 
-    /// Runs an operation on MVRP, then its indications.
+    /// Runs an operation on MVRP with its context; see its service operations in `mvrp`.
     ///
     /// # Errors
     /// `UnknownApplication`, or the operation's error.
@@ -346,158 +362,14 @@ impl<B: MvrpBridge + MmrpBridge + MsrpBridge> MrpController<B> {
         &mut self,
         now: Duration,
         operation: impl FnOnce(
-            &mut ParticipantSet<Vlan>,
-            &mut MvrpApplication,
+            &mut MrpApplication<MvrpApplication>,
             &mut Context<'_, B, Peers<'_>>,
         ) -> MrpResult<T>,
     ) -> MrpResult<T> {
-        let (applications, mut shared) = self.split(now);
-        let (app, peers) = applications
-            .mvrp_with_peers()
-            .ok_or(MrpError::UnknownApplication)?;
-        app.with(&mut shared.context(peers), operation)
+        self.with(now, Applications::mvrp_with_peers, operation)
     }
 
-    /// ES_REGISTER_VLAN_MEMBER (11.2.3.3): MAD_Join.request on every port.
-    ///
-    /// # Errors
-    /// `UnknownApplication`, or a participant error.
-    pub fn register_vlan_member(&mut self, now: Duration, vlan: Vlan) -> MrpResult<()> {
-        self.with_mvrp(now, |participants, logic, cx| {
-            participants.join_all(
-                logic,
-                &mut cx.env,
-                MAP_BASE_SPANNING_TREE_CONTEXT,
-                None,
-                &vlan,
-                false,
-            )
-        })
-    }
-
-    /// ES_DEREGISTER_VLAN_MEMBER (11.2.3.3): MAD_Leave.request on every port.
-    ///
-    /// # Errors
-    /// `UnknownApplication`, or a participant error.
-    pub fn deregister_vlan_member(&mut self, now: Duration, vlan: Vlan) -> MrpResult<()> {
-        self.with_mvrp(now, |participants, logic, cx| {
-            participants.leave_all_participants(
-                logic,
-                &mut cx.env,
-                MAP_BASE_SPANNING_TREE_CONTEXT,
-                &vlan,
-            )
-        })
-    }
-
-    /// A port's static VLAN membership changed; the port must already be updated.
-    ///
-    /// # Errors
-    /// `UnknownApplication` or `PortNotFound`.
-    pub fn vlan_registration_changed(&mut self, now: Duration, port: PortId) -> MrpResult<()> {
-        self.with_mvrp(now, |participants, logic, cx| {
-            let ports = cx.env.ports;
-            let port = ports.get(&port).ok_or(MrpError::PortNotFound)?;
-            logic.update_static_vlans(participants, &mut cx.env, port);
-            Ok(())
-        })
-    }
-
-    /// Declares a group MAC on every port (10.12.2.1).
-    ///
-    /// # Errors
-    /// `UnknownApplication`, or a participant error.
-    pub fn register_mac_address(&mut self, now: Duration, mac: Eui48) -> MrpResult<()> {
-        self.mmrp_join(now, MmrpValue::Mac(mac))
-    }
-
-    /// # Errors
-    /// `UnknownApplication`, or a participant error.
-    pub fn deregister_mac_address(&mut self, now: Duration, mac: Eui48) -> MrpResult<()> {
-        self.mmrp_leave(now, MmrpValue::Mac(mac))
-    }
-
-    /// # Errors
-    /// `UnknownApplication`, or a participant error.
-    pub fn register_service_requirement(
-        &mut self,
-        now: Duration,
-        requirement: MmrpServiceRequirement,
-    ) -> MrpResult<()> {
-        self.mmrp_join(now, MmrpValue::ServiceRequirement(requirement))
-    }
-
-    /// # Errors
-    /// `UnknownApplication`, or a participant error.
-    pub fn deregister_service_requirement(
-        &mut self,
-        now: Duration,
-        requirement: MmrpServiceRequirement,
-    ) -> MrpResult<()> {
-        self.mmrp_leave(now, MmrpValue::ServiceRequirement(requirement))
-    }
-
-    fn mmrp_join(&mut self, now: Duration, value: MmrpValue) -> MrpResult<()> {
-        self.with_mmrp(now, |participants, logic, cx| {
-            participants.join_all(
-                logic,
-                &mut cx.env,
-                MAP_BASE_SPANNING_TREE_CONTEXT,
-                None,
-                &value,
-                false,
-            )
-        })
-    }
-
-    fn mmrp_leave(&mut self, now: Duration, value: MmrpValue) -> MrpResult<()> {
-        self.with_mmrp(now, |participants, logic, cx| {
-            participants.leave_all_participants(
-                logic,
-                &mut cx.env,
-                MAP_BASE_SPANNING_TREE_CONTEXT,
-                &value,
-            )
-        })
-    }
-
-    /// Registers MSRP; enable MMRP first if talker pruning is wanted, and every application
-    /// before adding ports.
-    ///
-    /// # Errors
-    /// `ApplicationAlreadyRegistered`, or the bridge's group-address error.
-    pub fn enable_msrp(&mut self, logic: MsrpApplication) -> MrpResult<()> {
-        if self.applications().msrp.is_some() {
-            return Err(MrpError::ApplicationAlreadyRegistered);
-        }
-        self.bridge_mut()
-            .register_group_address(logic.group_address(), logic.ether_type())
-            .map_err(MrpError::bridge)?;
-        let (applications, _) = self.split(Duration::ZERO);
-        applications.msrp = Some(MrpApplication::new(logic));
-        Ok(())
-    }
-
-    /// # Errors
-    /// `UnknownApplication` if MSRP is not registered.
-    pub fn disable_msrp(&mut self) -> MrpResult<MrpApplication<MsrpApplication>> {
-        let (applications, shared) = self.split(Duration::ZERO);
-        let app = applications
-            .msrp
-            .take()
-            .ok_or(MrpError::UnknownApplication)?;
-        let _ = shared
-            .bridge
-            .deregister_group_address(app.logic.group_address(), app.logic.ether_type());
-        Ok(app)
-    }
-
-    #[must_use]
-    pub fn msrp(&self) -> Option<&MrpApplication<MsrpApplication>> {
-        self.applications().msrp.as_ref()
-    }
-
-    /// Runs an operation on MSRP, then its indications and stream recomputes.
+    /// Runs an operation on MSRP with its context; see its service operations in `msrp`.
     ///
     /// # Errors
     /// `UnknownApplication`, or the operation's error.
@@ -505,114 +377,10 @@ impl<B: MvrpBridge + MmrpBridge + MsrpBridge> MrpController<B> {
         &mut self,
         now: Duration,
         operation: impl FnOnce(
-            &mut ParticipantSet<MsrpValue>,
-            &mut MsrpApplication,
+            &mut MrpApplication<MsrpApplication>,
             &mut Context<'_, B, Peers<'_>>,
         ) -> MrpResult<T>,
     ) -> MrpResult<T> {
-        let (applications, mut shared) = self.split(now);
-        let (app, peers) = applications
-            .msrp_with_peers()
-            .ok_or(MrpError::UnknownApplication)?;
-        app.with(&mut shared.context(peers), operation)
-    }
-
-    /// The platform learned a changed 802.1AS asCapable for a port.
-    ///
-    /// # Errors
-    /// `UnknownApplication`, or `PortNotFound`.
-    pub fn as_capable_changed(&mut self, now: Duration, port: PortId) -> MrpResult<()> {
-        self.with_msrp(now, |participants, logic, cx| {
-            let port = cx.env.ports.get(&port).ok_or(MrpError::PortNotFound)?;
-            logic.as_capable_changed(participants, cx.bridge, port);
-            Ok(())
-        })
-    }
-
-    /// The platform learned a changed link delay (802.1AS meanLinkDelay) for a port.
-    ///
-    /// # Errors
-    /// `UnknownApplication`.
-    pub fn port_latency_changed(&mut self, now: Duration, port: PortId) -> MrpResult<()> {
-        self.with_msrp(now, |participants, logic, _| {
-            logic.port_latency_changed(participants, port);
-            Ok(())
-        })
-    }
-
-    /// The platform learned a port's SR class priority map changed.
-    ///
-    /// # Errors
-    /// `UnknownApplication`.
-    pub fn sr_class_priority_map_changed(
-        &mut self,
-        now: Duration,
-        port: PortId,
-        map: SrClassPriorityMap,
-    ) -> MrpResult<()> {
-        self.with_msrp(now, |_, logic, _| {
-            logic.set_sr_class_priority_map(port, map);
-            Ok(())
-        })
-    }
-
-    /// Whether a port is an SRP domain boundary port for a class; None while undetermined.
-    #[must_use]
-    pub fn is_srp_domain_boundary(&self, port: PortId, sr_class_id: SrClassId) -> Option<bool> {
-        let app = self.msrp()?;
-        app.logic
-            .srp_domain_boundary(&app.participants, port, sr_class_id, self.is_end_station())
-    }
-
-    /// REGISTER_STREAM.request (35.2.3.1.2) with a Talker Advertise or Talker Failed.
-    ///
-    /// # Errors
-    /// `UnknownApplication`, `InvalidAttributeValue`, or a participant error.
-    pub fn register_stream(&mut self, now: Duration, talker: MsrpValue) -> MrpResult<()> {
-        self.with_msrp(now, |participants, logic, cx| {
-            logic.register_stream(participants, &mut cx.env, &talker)
-        })
-    }
-
-    /// DEREGISTER_STREAM.request (35.2.3.1.3).
-    ///
-    /// # Errors
-    /// `UnknownApplication`, or `ParticipantNotFound` if no Talker was declared.
-    pub fn deregister_stream(&mut self, now: Duration, stream_id: MsrpStreamId) -> MrpResult<()> {
-        self.with_msrp(now, |participants, logic, cx| {
-            logic.deregister_stream(participants, &mut cx.env, stream_id)
-        })
-    }
-
-    /// REGISTER_ATTACH.request (35.2.3.1.6), on every port or one.
-    ///
-    /// # Errors
-    /// `UnknownApplication`, `InvalidAttributeValue`, or a participant error.
-    pub fn register_attach(
-        &mut self,
-        now: Duration,
-        stream_id: MsrpStreamId,
-        declaration: MsrpDeclarationType,
-        port: Option<PortId>,
-    ) -> MrpResult<()> {
-        self.with_msrp(now, |participants, logic, cx| {
-            logic.register_attach(participants, &mut cx.env, stream_id, declaration, port)
-        })
-    }
-
-    /// DEREGISTER_ATTACH.request (35.2.3.1.7), on every port or one.
-    ///
-    /// # Errors
-    /// `UnknownApplication`.
-    pub fn deregister_attach(
-        &mut self,
-        now: Duration,
-        stream_id: MsrpStreamId,
-        port: Option<PortId>,
-    ) -> MrpResult<()> {
-        self.with_msrp(now, |participants, logic, cx| {
-            logic.deregister_attach(participants, &mut cx.env, stream_id, port);
-            Ok(())
-        })
+        self.with(now, Applications::msrp_with_peers, operation)
     }
 }

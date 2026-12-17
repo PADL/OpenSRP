@@ -135,8 +135,10 @@ fn test_mvrp_periodic_reasserts_active_declaration() {
     h.advance_ms(400);
     let before = h.vlan_join_count(1, 200);
     h.controller
-        .with_mvrp(h.now, |participants, logic, cx| {
-            ApplicationHooks::periodic(logic, participants, cx)
+        .with_mvrp(h.now, |app, cx| {
+            app.with(cx, |participants, logic, cx| {
+                ApplicationHooks::periodic(logic, participants, cx)
+            })
         })
         .unwrap();
     assert!(h.wait_for(ms(1500), |h| h.vlan_join_count(1, 200) > before));
@@ -337,14 +339,16 @@ fn test_mvrp_static_vlan_not_demoted_by_racing_indication() {
         source: EventSource::Peer,
     };
     h.controller
-        .with_mvrp(h.now, |participants, logic, cx| {
-            logic.on_join_indication(
-                participants,
-                cx,
-                &indication(IndicationKind::Join { is_new: false }),
-            )?;
-            logic.on_leave_indication(participants, cx, &indication(IndicationKind::Leave))?;
-            Ok(())
+        .with_mvrp(h.now, |app, cx| {
+            app.with(cx, |participants, logic, cx| {
+                logic.on_join_indication(
+                    participants,
+                    cx,
+                    &indication(IndicationKind::Join { is_new: false }),
+                )?;
+                logic.on_leave_indication(participants, cx, &indication(IndicationKind::Leave))?;
+                Ok(())
+            })
         })
         .unwrap();
     assert!(!h.bridge().vlan_register.iter().any(|(v, _)| v.0 == 2));
@@ -387,14 +391,16 @@ fn test_mvrp_dynamic_vlan_withdrawn_after_all_peers_leave() {
 
 fn admin_deregister(h: &mut Harness, port: u32, vid: u16) {
     h.controller
-        .with_mvrp(h.now, |participants, logic, cx| {
-            participants.administratively_deregister(
-                &*logic,
-                &mut cx.env,
-                BASE,
-                PortId(port),
-                &Vlan(vid),
-            )
+        .with_mvrp(h.now, |app, cx| {
+            app.with(cx, |participants, logic, cx| {
+                participants.administratively_deregister(
+                    &*logic,
+                    &mut cx.env,
+                    BASE,
+                    PortId(port),
+                    &Vlan(vid),
+                )
+            })
         })
         .unwrap();
 }
@@ -659,8 +665,10 @@ fn test_leave_propagation_skips_port_lacking_attribute() {
 
         // withdraw the declaration on one port until the attribute is gone from it entirely
         h.controller
-            .with_mvrp(h.now, |participants, logic, cx| {
-                participants.withdraw_declarations(logic, &mut cx.env, BASE, PortId(lacking))
+            .with_mvrp(h.now, |app, cx| {
+                app.with(cx, |participants, logic, cx| {
+                    participants.withdraw_declarations(logic, &mut cx.env, BASE, PortId(lacking))
+                })
             })
             .unwrap();
         assert!(
@@ -685,17 +693,21 @@ fn test_leave_propagation_skips_port_lacking_attribute() {
 fn test_mvrp_local_leave_skips_port_lacking_attribute() {
     for lacking in 0..=3 {
         let mut h = mvrp(&[0, 1, 2, 3]);
-        h.controller.register_vlan_member(h.now, Vlan(300)).unwrap();
+        h.controller
+            .with_mvrp(h.now, |mvrp, cx| mvrp.register_vlan_member(cx, Vlan(300)))
+            .unwrap();
         assert!(h.wait(|h| (0..=3).all(|p| h.is_vlan_declared(300, p))));
         h.controller
-            .with_mvrp(h.now, |participants, logic, cx| {
-                participants.withdraw_declarations(logic, &mut cx.env, BASE, PortId(lacking))
+            .with_mvrp(h.now, |app, cx| {
+                app.with(cx, |participants, logic, cx| {
+                    participants.withdraw_declarations(logic, &mut cx.env, BASE, PortId(lacking))
+                })
             })
             .unwrap();
         assert!(h.wait(|h| !h.has_vlan_attribute(300, lacking)));
 
         h.controller
-            .deregister_vlan_member(h.now, Vlan(300))
+            .with_mvrp(h.now, |mvrp, cx| mvrp.deregister_vlan_member(cx, Vlan(300)))
             .unwrap();
         for port in (0..=3).filter(|&p| p != lacking) {
             assert!(
@@ -706,7 +718,7 @@ fn test_mvrp_local_leave_skips_port_lacking_attribute() {
         // a value no port declares is withdrawn silently
         assert!(
             h.controller
-                .deregister_vlan_member(h.now, Vlan(301))
+                .with_mvrp(h.now, |mvrp, cx| mvrp.deregister_vlan_member(cx, Vlan(301)))
                 .is_ok()
         );
     }
@@ -716,12 +728,16 @@ fn test_mvrp_local_leave_skips_port_lacking_attribute() {
 #[test]
 fn test_participant_leave_lacking_attribute_is_noop() {
     let mut h = mvrp(&[0, 1]);
-    h.controller.register_vlan_member(h.now, Vlan(300)).unwrap();
+    h.controller
+        .with_mvrp(h.now, |mvrp, cx| mvrp.register_vlan_member(cx, Vlan(300)))
+        .unwrap();
     assert!(h.wait(|h| h.is_vlan_declared(300, 1)));
     h.controller
-        .with_mvrp(h.now, |participants, logic, cx| {
-            let source = EventSource::Application;
-            participants.leave(logic, &mut cx.env, BASE, PortId(1), &Vlan(301), source)
+        .with_mvrp(h.now, |app, cx| {
+            app.with(cx, |participants, logic, cx| {
+                let source = EventSource::Application;
+                participants.leave(logic, &mut cx.env, BASE, PortId(1), &Vlan(301), source)
+            })
         })
         .unwrap();
     assert!(!h.has_vlan_attribute(301, 1));

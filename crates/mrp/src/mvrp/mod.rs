@@ -4,6 +4,7 @@
 mod application;
 mod attributes;
 mod bridge;
+mod service;
 
 pub use application::*;
 pub use attributes::*;

@@ -368,9 +368,8 @@ impl SrClass {
         Some(Self {
             delta_bandwidth: msrp.logic.config().delta_bandwidth(class),
             present: !bandwidths.is_empty(),
-            domain_boundary_port: cx
-                .controller
-                .is_srp_domain_boundary(port, class)
+            domain_boundary_port: msrp
+                .is_srp_domain_boundary(port, class, cx.controller.is_end_station())
                 .unwrap_or(true),
             vid: domain.sr_class_vid,
             sr_class_id: class.into(),
