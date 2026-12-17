@@ -65,13 +65,15 @@ struct MockPort: MRP.Port, Equatable, Hashable, Identifiable, Sendable, CustomSt
   var mtu: UInt { _mtu }
 
   let _linkSpeed: UInt
-  var linkSpeed: UInt { _linkSpeed }
+  // a live per-id link speed a test can change, as a renegotiation would on a LinuxPort
+  static let _linkSpeedOverrides = Mutex([Int: UInt]())
+  var linkSpeed: UInt { MockPort._linkSpeedOverrides.withLock { $0[id] } ?? _linkSpeed }
 
   let _isFullDuplex: Bool
 
   // mirror LinuxPort: a port is AVB capable only with an MTU at or below the AVB max frame size,
   // a full-duplex link and a link speed of at least 100 Mb/s (IEEE 802.1BA-2011 §6.4 / Table 6.1)
-  var isAvbCapable: Bool { _mtu <= AVBMaxFrameSize && _isFullDuplex && _linkSpeed >= 100_000 }
+  var isAvbCapable: Bool { _mtu <= AVBMaxFrameSize && _isFullDuplex && linkSpeed >= 100_000 }
 
   // a live per-id asCapable a test can flip, as gPTP would; absent one the port is asCapable
   static let _asCapableOverrides = Mutex([Int: Bool]())
@@ -124,7 +126,7 @@ struct MockPort: MRP.Port, Equatable, Hashable, Identifiable, Sendable, CustomSt
 // Records the kernel-facing effects (CBS idleslope + FDB reservation entries) so
 // recompute tests can assert on convergence and idempotency.
 actor MRPTestRecorder {
-  private(set) var cbs = [(port: Int, queue: UInt, idleSlope: Int)]()
+  private(set) var cbs = [(port: Int, queue: UInt, idleSlope: Int, sendSlope: Int)]()
   private(set) var fdbRegister = [(mac: EUI48, vlan: VLAN?, ports: Set<Int>)]()
   private(set) var fdbDeregister = [(mac: EUI48, vlan: VLAN?, ports: Set<Int>)]()
   // register/deregister ops in the order applied, so tests can compute net group membership
@@ -193,8 +195,8 @@ actor MRPTestRecorder {
     failCbsPorts.contains(port)
   }
 
-  func recordCBS(port: Int, queue: UInt, idleSlope: Int) {
-    cbs.append((port, queue, idleSlope))
+  func recordCBS(port: Int, queue: UInt, idleSlope: Int, sendSlope: Int) {
+    cbs.append((port, queue, idleSlope, sendSlope))
   }
 
   // per-port admission filtering writes in order: true = configure, false = unconfigure
@@ -669,7 +671,9 @@ extension MockBridge: MSRPAwareBridge {
     if await recorder.shouldFailCbs(port: port.id) {
       throw MRPError.internalError // simulate a transient shaper-programming error
     }
-    await recorder.recordCBS(port: port.id, queue: queue, idleSlope: idleSlope)
+    await recorder.recordCBS(
+      port: port.id, queue: queue, idleSlope: idleSlope, sendSlope: sendSlope
+    )
   }
 
   func getSRClassPriorityMap(port: P) async throws -> SRClassPriorityMap? {
@@ -8563,6 +8567,166 @@ extension MRPTests {
       bAdmitted,
       "B is admitted once A (still registered) no longer holds a reservation"
     )
+    _ = controller
+  }
+
+  // 34.3 / Annex L: the credits depend on the link speed, so a renegotiated speed that still
+  // fits the reservations must reprogram the shaper (sendSlope = idleSlope - portTransmitRate).
+  func testLinkSpeedChangeReprogramsShaper() async throws {
+    defer { MockPort._linkSpeedOverrides.withLock { $0[9] = nil } }
+    let (controller, msrp, recorder) = try await _makeRecomputeMSRP(portIDs: [0, 9])
+    let streamID = MSRPStreamID(0x0001_0000_0000_0090)
+    try await _drive(
+      msrp, port: 0, attributeType: .talkerAdvertise, value: _talkerAdvertise(streamID),
+      event: .JoinIn
+    )
+    try await _drive(
+      msrp, port: 9, attributeType: .listener, value: MSRPListenerValue(streamID: streamID),
+      event: .JoinIn, subtype: .ready
+    )
+    let reserved = await _waitFor {
+      await recorder.cbs.contains { $0.port == 9 && $0.idleSlope > 0 }
+    }
+    XCTAssertTrue(reserved, "the stream reserves on the egress at 1 Gb/s")
+
+    MockPort._linkSpeedOverrides.withLock { $0[9] = 100_000 }
+    try await msrp.didUpdate(contextIdentifier: MAPBaseSpanningTreeContext, with: [MockPort(id: 9)])
+    let reprogrammed = await _waitFor {
+      await recorder.cbs.contains {
+        $0.port == 9 && $0.idleSlope > 0 && $0.sendSlope == $0.idleSlope - 100_000
+      }
+    }
+    XCTAssertTrue(reprogrammed, "the shaper is reprogrammed for the 100 Mb/s link")
+    let advertised = await _isDeclared(msrp, .talkerAdvertise, streamID, port: 9)
+    XCTAssertTrue(advertised, "a stream that still fits stays advertised")
+    _ = controller
+  }
+
+  // 35.2.2.8.6: the per-hop latency depends on the link speed, so a speed change re-samples it; a
+  // rise above the stream's guarantee fails it with reportedLatencyHasChanged
+  func testLinkSpeedChangeResamplesLatency() async throws {
+    defer {
+      MockPort._linkSpeedOverrides.withLock { $0[9] = nil }
+      MockPort._latencyOverrides.withLock { $0[9] = nil }
+    }
+    let (controller, msrp, _) = try await _makeRecomputeMSRP(portIDs: [0, 9])
+    let streamID = MSRPStreamID(0x0001_0000_0000_0093)
+    try await _drive(
+      msrp, port: 0, attributeType: .talkerAdvertise, value: _talkerAdvertise(streamID),
+      event: .JoinIn
+    )
+    try await _drive(
+      msrp, port: 9, attributeType: .listener, value: MSRPListenerValue(streamID: streamID),
+      event: .JoinIn, subtype: .ready
+    )
+    let advertised = await _waitFor { await _isDeclared(msrp, .talkerAdvertise, streamID, port: 9) }
+    XCTAssertTrue(advertised, "the stream is advertised at 1 Gb/s")
+
+    MockPort._latencyOverrides.withLock { $0[9] = 50000 }
+    MockPort._linkSpeedOverrides.withLock { $0[9] = 100_000 }
+    try await msrp.didUpdate(contextIdentifier: MAPBaseSpanningTreeContext, with: [MockPort(id: 9)])
+    let failed = await _waitFor {
+      await _declaredTalkerFailureCode(msrp, streamID, port: 9) == .reportedLatencyHasChanged
+    }
+    XCTAssertTrue(failed, "the re-sampled, higher per-hop latency trips the stream's guarantee")
+    _ = controller
+  }
+
+  // a link speed of 0 is unknown (link down), not a speed: neither it nor the return to the
+  // original speed reprograms the shapers or re-plans for the speed's sake
+  func testUnknownLinkSpeedIsNotASpeedChange() async throws {
+    defer { MockPort._linkSpeedOverrides.withLock { $0[9] = nil } }
+    let (controller, msrp, recorder) = try await _makeRecomputeMSRP(portIDs: [0, 9])
+    let streamID = MSRPStreamID(0x0001_0000_0000_0094)
+    try await _drive(
+      msrp, port: 0, attributeType: .talkerAdvertise, value: _talkerAdvertise(streamID),
+      event: .JoinIn
+    )
+    try await _drive(
+      msrp, port: 9, attributeType: .listener, value: MSRPListenerValue(streamID: streamID),
+      event: .JoinIn, subtype: .ready
+    )
+    let reserved = await _waitFor {
+      await recorder.cbs.contains { $0.port == 9 && $0.idleSlope > 0 }
+    }
+    XCTAssertTrue(reserved, "the stream reserves on the egress at 1 Gb/s")
+    try? await Task.sleep(nanoseconds: 200_000_000)
+    let cbsBefore = await recorder.cbs.count
+
+    MockPort._linkSpeedOverrides.withLock { $0[9] = 0 }
+    try await msrp.didUpdate(contextIdentifier: MAPBaseSpanningTreeContext, with: [MockPort(id: 9)])
+    try? await Task.sleep(nanoseconds: 200_000_000)
+    MockPort._linkSpeedOverrides.withLock { $0[9] = nil }
+    try await msrp.didUpdate(contextIdentifier: MAPBaseSpanningTreeContext, with: [MockPort(id: 9)])
+    try? await Task.sleep(nanoseconds: 200_000_000)
+
+    let cbsAfter = await recorder.cbs.dropFirst(cbsBefore).filter { $0.port == 9 }
+    XCTAssertTrue(cbsAfter.isEmpty, "no shaper is reprogrammed for an unknown speed: \(cbsAfter)")
+    let advertised = await _isDeclared(msrp, .talkerAdvertise, streamID, port: 9)
+    XCTAssertTrue(advertised, "the stream is advertised at 1 Gb/s")
+    _ = controller
+  }
+
+  // 35.2.4: a downshift that leaves a reserved stream over the class limit fails it and releases
+  // its bandwidth; it is not left reserved at a rate the link can no longer carry.
+  func testLinkSpeedDownshiftFailsStreamThatNoLongerFits() async throws {
+    defer { MockPort._linkSpeedOverrides.withLock { $0[9] = nil } }
+    let (controller, msrp, recorder) = try await _makeRecomputeMSRP(portIDs: [0, 9])
+    let streamID = MSRPStreamID(0x0001_0000_0000_0091)
+    try await _drive(
+      msrp, port: 0, attributeType: .talkerAdvertise,
+      value: _halfLimitClassATalker(streamID, dest: [0x91, 0xE0, 0xF0, 0, 0, 0x91]),
+      event: .JoinIn
+    )
+    try await _drive(
+      msrp, port: 9, attributeType: .listener, value: MSRPListenerValue(streamID: streamID),
+      event: .JoinIn, subtype: .ready
+    )
+    let reserved = await _waitFor {
+      await recorder.cbs.contains { $0.port == 9 && $0.idleSlope > 0 }
+    }
+    XCTAssertTrue(reserved, "the stream reserves on the egress at 1 Gb/s")
+
+    let cbsBefore = await recorder.cbs.count
+    MockPort._linkSpeedOverrides.withLock { $0[9] = 100_000 }
+    try await msrp.didUpdate(contextIdentifier: MAPBaseSpanningTreeContext, with: [MockPort(id: 9)])
+    let failed = await _waitFor {
+      await _declaredTalkerFailureCode(msrp, streamID, port: 9) == .insufficientBandwidth
+    }
+    XCTAssertTrue(failed, "the stream no longer fits 75% of 100 Mb/s and is declared Failed")
+    let released = await _waitFor {
+      await recorder.cbs.dropFirst(cbsBefore).last { $0.port == 9 }?.idleSlope == 0
+    }
+    XCTAssertTrue(released, "the egress shaper releases the failed stream's bandwidth")
+    _ = controller
+  }
+
+  // an upshift re-admits a stream that failed admission at the slower speed
+  func testLinkSpeedUpshiftAdmitsStreamThatNowFits() async throws {
+    MockPort._linkSpeedOverrides.withLock { $0[9] = 100_000 }
+    defer { MockPort._linkSpeedOverrides.withLock { $0[9] = nil } }
+    let (controller, msrp, recorder) = try await _makeRecomputeMSRP(portIDs: [0, 9])
+    let streamID = MSRPStreamID(0x0001_0000_0000_0092)
+    try await _drive(
+      msrp, port: 0, attributeType: .talkerAdvertise,
+      value: _halfLimitClassATalker(streamID, dest: [0x91, 0xE0, 0xF0, 0, 0, 0x92]),
+      event: .JoinIn
+    )
+    try await _drive(
+      msrp, port: 9, attributeType: .listener, value: MSRPListenerValue(streamID: streamID),
+      event: .JoinIn, subtype: .ready
+    )
+    let failed = await _waitFor { await _isDeclared(msrp, .talkerFailed, streamID, port: 9) }
+    XCTAssertTrue(failed, "the stream does not fit 75% of 100 Mb/s")
+
+    MockPort._linkSpeedOverrides.withLock { $0[9] = nil }
+    try await msrp.didUpdate(contextIdentifier: MAPBaseSpanningTreeContext, with: [MockPort(id: 9)])
+    let admitted = await _waitFor { await _isDeclared(msrp, .talkerAdvertise, streamID, port: 9) }
+    XCTAssertTrue(admitted, "the stream is admitted once the link is back at 1 Gb/s")
+    let reserved = await _waitFor {
+      await recorder.cbs.contains { $0.port == 9 && $0.idleSlope > 0 }
+    }
+    XCTAssertTrue(reserved, "and reserves on the egress")
     _ = controller
   }
 
