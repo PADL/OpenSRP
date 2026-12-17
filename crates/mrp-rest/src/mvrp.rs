@@ -8,7 +8,7 @@ use ::mrp::model::{Attribute, AttributeFilter, Participant};
 use ::mrp::mvrp::{MVRP_VID_ATTRIBUTE_TYPE, MvrpValue};
 use serde::Serialize;
 
-use crate::{Body, Cx, Ports, RestBridge, json, matches};
+use crate::{Body, Cx, Path, Ports, RestBridge, json};
 
 /// MVRPHandler.VLAN
 #[derive(Debug, Serialize)]
@@ -54,42 +54,39 @@ fn vlans(participant: &Participant<MvrpValue>) -> impl Iterator<Item = Vlan> {
         .map(Vlan::from)
 }
 
-pub(crate) fn route<B: RestBridge>(cx: &Cx<'_, B>, path: &[&str]) -> Option<Body> {
+pub(crate) fn route<B: RestBridge>(cx: &Cx<'_, B>, path: Path<'_>) -> Option<Body> {
     let app = cx.controller.mvrp()?;
-    let is = |pattern: &[&str]| matches(path, pattern);
     let ports = || -> Vec<Port<'_>> {
         app.participants
             .in_context(BASE)
             .map(|participant| Port::new(cx, participant))
             .collect()
     };
-    if path.is_empty() {
-        return Some(json(&Ports { port: ports() }));
-    }
-    if is(&["port"]) {
-        return Some(json(&ports()));
-    }
-    let port = cx.port(path.get(1)?)?;
-    let participant = app.participants.get(BASE, port.id)?;
-    if is(&["port", "*"]) {
-        return Some(json(&Port::new(cx, participant)));
-    } else if is(&["port", "*", "enabled"]) {
-        return Some(json(&true));
-    } else if is(&["port", "*", "port_number"]) {
-        return Some(json(&port.id.0));
-    } else if is(&["port", "*", "vlan"]) {
-        return Some(json(&vlans(participant).collect::<Vec<_>>()));
-    }
-    if !matches(path.get(..4)?, &["port", "*", "vlan", "*"]) {
-        return None;
-    }
-    let vid: u16 = path.get(3)?.parse().ok()?;
-    let vlan = vlans(participant).find(|vlan| vlan.vid == vid)?;
-    match path.get(4..)? {
-        [] => Some(json(&vlan)),
-        [field] if field.eq_ignore_ascii_case("vid") => Some(json(&vlan.vid)),
-        [field] if field.eq_ignore_ascii_case("registered") => Some(json(&vlan.registered)),
-        [field] if field.eq_ignore_ascii_case("declared") => Some(json(&vlan.declared)),
+    match path.key {
+        [] => Some(json(&Ports { port: ports() })),
+        ["port"] => Some(json(&ports())),
+        ["port", _, rest @ ..] => {
+            let port = cx.port(path.arg(1)?)?;
+            let participant = app.participants.get(BASE, port.id)?;
+            match rest {
+                [] => Some(json(&Port::new(cx, participant))),
+                ["enabled"] => Some(json(&true)),
+                ["port_number"] => Some(json(&port.id.0)),
+                ["vlan"] => Some(json(&vlans(participant).collect::<Vec<_>>())),
+                ["vlan", _, rest @ ..] => {
+                    let vid: u16 = path.arg(3)?.parse().ok()?;
+                    let vlan = vlans(participant).find(|vlan| vlan.vid == vid)?;
+                    match rest {
+                        [] => Some(json(&vlan)),
+                        ["vid"] => Some(json(&vlan.vid)),
+                        ["registered"] => Some(json(&vlan.registered)),
+                        ["declared"] => Some(json(&vlan.declared)),
+                        _ => None,
+                    }
+                }
+                _ => None,
+            }
+        }
         _ => None,
     }
 }

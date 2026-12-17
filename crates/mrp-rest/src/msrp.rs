@@ -13,7 +13,7 @@ use ::mrp::msrp::{
 };
 use serde::{Serialize, Serializer};
 
-use crate::{Body, Cx, RestBridge, json, matches};
+use crate::{Body, Cx, Path, RestBridge, json};
 
 type Msrp = MrpApplication<MsrpApplication>;
 type Attribute = ::mrp::model::Attribute<MsrpValue>;
@@ -508,36 +508,25 @@ struct Status<'a> {
     stream: Vec<Stream<'a>>,
 }
 
-fn field(name: &str, wanted: &str) -> bool {
-    name.eq_ignore_ascii_case(wanted)
-}
-
-pub(crate) fn route<B: RestBridge>(cx: &Cx<'_, B>, path: &[&str]) -> Option<Body> {
+pub(crate) fn route<B: RestBridge>(cx: &Cx<'_, B>, path: Path<'_>) -> Option<Body> {
     let msrp = cx.controller.msrp()?;
-    let is = |pattern: &[&str]| matches(path, pattern);
-    if path.is_empty() {
-        let stream = streams(cx, msrp, None);
-        return Some(json(&Status {
-            ignore_as_capable: msrp.logic.ignore_as_capable(),
-            max_talker_attributes: msrp.logic.max_talker_attributes(),
-            port: ports(cx, msrp, &stream),
-            stream,
-        }));
-    }
-    if is(&["ignore_as_capable"]) {
-        Some(json(&msrp.logic.ignore_as_capable()))
-    } else if is(&["max_talker_attributes"]) {
-        Some(json(&msrp.logic.max_talker_attributes()))
-    } else if is(&["port"]) {
-        Some(json(&ports(cx, msrp, &streams(cx, msrp, None))))
-    } else if is(&["stream"]) {
-        Some(json(&streams(cx, msrp, None)))
-    } else {
-        match path {
-            [p, port, rest @ ..] if field(p, "port") => port_route(cx, msrp, port, rest),
-            [s, id, rest @ ..] if field(s, "stream") => stream_route(cx, msrp, id, rest),
-            _ => None,
+    match path.key {
+        [] => {
+            let stream = streams(cx, msrp, None);
+            Some(json(&Status {
+                ignore_as_capable: msrp.logic.ignore_as_capable(),
+                max_talker_attributes: msrp.logic.max_talker_attributes(),
+                port: ports(cx, msrp, &stream),
+                stream,
+            }))
         }
+        ["ignore_as_capable"] => Some(json(&msrp.logic.ignore_as_capable())),
+        ["max_talker_attributes"] => Some(json(&msrp.logic.max_talker_attributes())),
+        ["port"] => Some(json(&ports(cx, msrp, &streams(cx, msrp, None)))),
+        ["stream"] => Some(json(&streams(cx, msrp, None))),
+        ["port", _, ..] => port_route(cx, msrp, path.arg(1)?, path.skip(2)?),
+        ["stream", _, ..] => stream_route(cx, msrp, path.arg(1)?, path.skip(2)?),
+        _ => None,
     }
 }
 
@@ -546,56 +535,56 @@ fn port_route<B: RestBridge>(
     cx: &Cx<'_, B>,
     msrp: &Msrp,
     port: &str,
-    path: &[&str],
+    path: Path<'_>,
 ) -> Option<Body> {
     let port = cx.port(port)?.id;
     let participant = msrp.participants.get(BASE, port)?;
-    match path {
+    match path.key {
         [] => {
             let streams = streams(cx, msrp, None);
             Some(json(&Port::new(cx, msrp, participant, &streams)))
         }
-        [f] if field(f, "as_capable") => Some(json(&is_as_capable(msrp, port))),
-        [f] if field(f, "enabled") => Some(json(&is_enabled(msrp, port))),
-        [f] if field(f, "forwarding") => Some(json(&is_forwarding(msrp, port))),
-        [f] if field(f, "port_number") => Some(json(&port.0)),
-        [f] if field(f, "transmit_rate") => {
-            Some(json(&msrp.logic.transmit_rate(&msrp.participants, port)))
-        }
-        [f, rest @ ..] if field(f, "sr_class") => {
+        ["as_capable"] => Some(json(&is_as_capable(msrp, port))),
+        ["enabled"] => Some(json(&is_enabled(msrp, port))),
+        ["forwarding"] => Some(json(&is_forwarding(msrp, port))),
+        ["port_number"] => Some(json(&port.0)),
+        ["transmit_rate"] => Some(json(&msrp.logic.transmit_rate(&msrp.participants, port))),
+        ["sr_class", rest @ ..] => {
             let streams = streams(cx, msrp, None);
             sr_class_route(&SrClasses::new(cx, msrp, participant, &streams), rest)
         }
-        [f, rest @ ..] if field(f, "listener") => {
-            declaration_route(participant, MsrpAttributeType::Listener, rest)
+        ["listener", ..] => {
+            declaration_route(participant, MsrpAttributeType::Listener, path.skip(1)?)
         }
-        [f, rest @ ..] if field(f, "talker") => {
-            declaration_route(participant, MsrpAttributeType::TalkerAdvertise, rest)
-        }
-        [f, rest @ ..] if field(f, "talker_failed") => {
-            declaration_route(participant, MsrpAttributeType::TalkerFailed, rest)
+        ["talker", ..] => declaration_route(
+            participant,
+            MsrpAttributeType::TalkerAdvertise,
+            path.skip(1)?,
+        ),
+        ["talker_failed", ..] => {
+            declaration_route(participant, MsrpAttributeType::TalkerFailed, path.skip(1)?)
         }
         _ => None,
     }
 }
 
-/// `/port/:port_number/sr_class[/a|b[/field]]`
-fn sr_class_route(classes: &SrClasses, path: &[&str]) -> Option<Body> {
-    let [letter, rest @ ..] = path else {
-        return Some(json(classes));
+/// `/port/:port_number/sr_class[/a|b[/field]]`, the class letter without case.
+fn sr_class_route(classes: &SrClasses, key: &[&str]) -> Option<Body> {
+    let (class, rest) = match key {
+        [] => return Some(json(classes)),
+        ["a", rest @ ..] => (SrClassId::A, rest),
+        ["b", rest @ ..] => (SrClassId::B, rest),
+        _ => return None,
     };
-    let class = [SrClassId::A, SrClassId::B]
-        .into_iter()
-        .find(|class| field(letter, &class.to_string()))?;
     let (_, c) = classes.0.iter().find(|(id, _)| *id == class)?;
     match rest {
         [] => Some(json(c)),
-        [f] if field(f, "delta_bandwidth") => Some(json(&c.delta_bandwidth)),
-        [f] if field(f, "domain_boundary_port") => Some(json(&c.domain_boundary_port)),
-        [f] if field(f, "present") => Some(json(&c.present)),
-        [f] if field(f, "priority") => Some(json(&c.priority)),
-        [f] if field(f, "sr_class_id") => Some(json(&c.sr_class_id)),
-        [f] if field(f, "vid") => Some(json(&c.vid)),
+        ["delta_bandwidth"] => Some(json(&c.delta_bandwidth)),
+        ["domain_boundary_port"] => Some(json(&c.domain_boundary_port)),
+        ["present"] => Some(json(&c.present)),
+        ["priority"] => Some(json(&c.priority)),
+        ["sr_class_id"] => Some(json(&c.sr_class_id)),
+        ["vid"] => Some(json(&c.vid)),
         _ => None,
     }
 }
@@ -604,34 +593,32 @@ fn sr_class_route(classes: &SrClasses, path: &[&str]) -> Option<Body> {
 fn declaration_route(
     participant: &Participant<MsrpValue>,
     attribute_type: MsrpAttributeType,
-    path: &[&str],
+    path: Path<'_>,
 ) -> Option<Body> {
-    let [id, rest @ ..] = path else {
+    let [_, rest @ ..] = path.key else {
         return Some(json(&declarations(participant, attribute_type)));
     };
-    let stream_id = parse_stream_id(id)?;
+    let stream_id = parse_stream_id(path.arg(0)?)?;
     let attribute = *attributes(participant, attribute_type, Some(stream_id)).first()?;
     let declaration = Declaration::new(attribute)?;
-    let [f] = rest else {
-        return rest.is_empty().then(|| json(&declaration));
-    };
     let (talker, listener) = match &declaration {
         Declaration::Talker(talker) => (Some(talker), None),
         Declaration::Listener(listener) => (None, Some(listener)),
     };
     let failure = talker.and_then(|talker| talker.failure.as_ref());
-    Some(match f.to_ascii_lowercase().as_str() {
-        "declared" => json(&attribute.is_declared()),
-        "registered" => json(&attribute.is_registered()),
-        "stream_id" => json(&StreamId(stream_id)),
-        "type" => json(listener?.kind),
-        "accumulated_latency" => json(&talker?.accumulated_latency),
-        "destination" => json(&talker?.destination),
-        "failure_code" => json(&failure?.failure_code),
-        "failure_reason" => json(failure?.failure_reason),
-        "system_id" => json(&failure?.system_id),
-        _ => return None,
-    })
+    match rest {
+        [] => Some(json(&declaration)),
+        ["declared"] => Some(json(&attribute.is_declared())),
+        ["registered"] => Some(json(&attribute.is_registered())),
+        ["stream_id"] => Some(json(&StreamId(stream_id))),
+        ["type"] => Some(json(listener?.kind)),
+        ["accumulated_latency"] => Some(json(&talker?.accumulated_latency)),
+        ["destination"] => Some(json(&talker?.destination)),
+        ["failure_code"] => Some(json(&failure?.failure_code)),
+        ["failure_reason"] => Some(json(failure?.failure_reason)),
+        ["system_id"] => Some(json(&failure?.system_id)),
+        _ => None,
+    }
 }
 
 /// `/stream/:stream_id/...`
@@ -639,39 +626,39 @@ fn stream_route<B: RestBridge>(
     cx: &Cx<'_, B>,
     msrp: &Msrp,
     id: &str,
-    path: &[&str],
+    path: Path<'_>,
 ) -> Option<Body> {
     let stream_id = parse_stream_id(id)?;
-    if let [l, port, rest @ ..] = path
-        && field(l, "listener")
-    {
+    match path.key {
         // Swift looked for a "port" segment after the stream here and never matched
-        let port = cx.port(port)?.id;
-        let participant = msrp.participants.get(BASE, port)?;
-        let listener = StreamListener::new(cx, msrp, participant, stream_id)?;
-        return match rest {
-            [] => Some(json(&listener)),
-            [f] if field(f, "connected") => Some(json(&listener.connected)),
-            [f] if field(f, "port_number") => Some(json(&listener.port_number)),
-            [f] if field(f, "type") => Some(json(listener.kind)),
-            _ => None,
-        };
-    }
-    let stream = streams(cx, msrp, Some(stream_id)).into_iter().next()?;
-    match path {
-        [] => Some(json(&stream)),
-        [f] if field(f, "bandwidth") => Some(json(&stream.bandwidth)),
-        [f] if field(f, "destination") => Some(json(&stream.destination)),
-        [f] if field(f, "listener") => Some(json(&stream.listener)),
-        [f] if field(f, "priority") => Some(json(&stream.priority)),
-        [f] if field(f, "rank") => Some(json(stream.rank)),
-        [f] if field(f, "stream_id") => Some(json(&stream.stream_id)),
-        [f] if field(f, "talker") => Some(json(&stream.talker)),
-        [f] if field(f, "vid") => Some(json(&stream.vid)),
-        [t, f] if field(t, "talker") && field(f, "port_number") => {
-            Some(json(&stream.talker.port_number))
+        ["listener", _, rest @ ..] => {
+            let port = cx.port(path.arg(1)?)?.id;
+            let participant = msrp.participants.get(BASE, port)?;
+            let listener = StreamListener::new(cx, msrp, participant, stream_id)?;
+            match rest {
+                [] => Some(json(&listener)),
+                ["connected"] => Some(json(&listener.connected)),
+                ["port_number"] => Some(json(&listener.port_number)),
+                ["type"] => Some(json(listener.kind)),
+                _ => None,
+            }
         }
-        [t, f] if field(t, "talker") && field(f, "type") => Some(json(stream.talker.kind)),
-        _ => None,
+        key => {
+            let stream = streams(cx, msrp, Some(stream_id)).into_iter().next()?;
+            match key {
+                [] => Some(json(&stream)),
+                ["bandwidth"] => Some(json(&stream.bandwidth)),
+                ["destination"] => Some(json(&stream.destination)),
+                ["listener"] => Some(json(&stream.listener)),
+                ["priority"] => Some(json(&stream.priority)),
+                ["rank"] => Some(json(stream.rank)),
+                ["stream_id"] => Some(json(&stream.stream_id)),
+                ["talker"] => Some(json(&stream.talker)),
+                ["vid"] => Some(json(&stream.vid)),
+                ["talker", "port_number"] => Some(json(&stream.talker.port_number)),
+                ["talker", "type"] => Some(json(stream.talker.kind)),
+                _ => None,
+            }
+        }
     }
 }

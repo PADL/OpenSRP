@@ -8,7 +8,7 @@ use ::mrp::mmrp::{MmrpAttributeType, MmrpValue};
 use ::mrp::model::{AttributeFilter, Participant};
 use serde::Serialize;
 
-use crate::{Body, Cx, Ports, RestBridge, json, matches, parse_mac};
+use crate::{Body, Cx, Path, Ports, RestBridge, json, parse_mac};
 
 /// MMRPHandler.MAC
 #[derive(Debug, Serialize)]
@@ -52,42 +52,39 @@ fn macs(participant: &Participant<MmrpValue>) -> impl Iterator<Item = Mac> {
         })
 }
 
-pub(crate) fn route<B: RestBridge>(cx: &Cx<'_, B>, path: &[&str]) -> Option<Body> {
+pub(crate) fn route<B: RestBridge>(cx: &Cx<'_, B>, path: Path<'_>) -> Option<Body> {
     let app = cx.controller.mmrp()?;
-    let is = |pattern: &[&str]| matches(path, pattern);
     let ports = || -> Vec<Port<'_>> {
         app.participants
             .in_context(BASE)
             .map(|participant| Port::new(cx, participant))
             .collect()
     };
-    if path.is_empty() {
-        return Some(json(&Ports { port: ports() }));
-    }
-    if is(&["port"]) {
-        return Some(json(&ports()));
-    }
-    let port = cx.port(path.get(1)?)?;
-    let participant = app.participants.get(BASE, port.id)?;
-    if is(&["port", "*"]) {
-        return Some(json(&Port::new(cx, participant)));
-    } else if is(&["port", "*", "enabled"]) {
-        return Some(json(&true));
-    } else if is(&["port", "*", "port_number"]) {
-        return Some(json(&port.id.0));
-    } else if is(&["port", "*", "mac"]) {
-        return Some(json(&macs(participant).collect::<Vec<_>>()));
-    }
-    if !matches(path.get(..4)?, &["port", "*", "mac", "*"]) {
-        return None;
-    }
-    let wanted = parse_mac(path.get(3)?)?.to_string();
-    let mac = macs(participant).find(|mac| mac.mac == wanted)?;
-    match path.get(4..)? {
-        [] => Some(json(&mac)),
-        [field] if field.eq_ignore_ascii_case("mac") => Some(json(&mac.mac)),
-        [field] if field.eq_ignore_ascii_case("registered") => Some(json(&mac.registered)),
-        [field] if field.eq_ignore_ascii_case("declared") => Some(json(&mac.declared)),
+    match path.key {
+        [] => Some(json(&Ports { port: ports() })),
+        ["port"] => Some(json(&ports())),
+        ["port", _, rest @ ..] => {
+            let port = cx.port(path.arg(1)?)?;
+            let participant = app.participants.get(BASE, port.id)?;
+            match rest {
+                [] => Some(json(&Port::new(cx, participant))),
+                ["enabled"] => Some(json(&true)),
+                ["port_number"] => Some(json(&port.id.0)),
+                ["mac"] => Some(json(&macs(participant).collect::<Vec<_>>())),
+                ["mac", _, rest @ ..] => {
+                    let wanted = parse_mac(path.arg(3)?)?.to_string();
+                    let mac = macs(participant).find(|mac| mac.mac == wanted)?;
+                    match rest {
+                        [] => Some(json(&mac)),
+                        ["mac"] => Some(json(&mac.mac)),
+                        ["registered"] => Some(json(&mac.registered)),
+                        ["declared"] => Some(json(&mac.declared)),
+                        _ => None,
+                    }
+                }
+                _ => None,
+            }
+        }
         _ => None,
     }
 }

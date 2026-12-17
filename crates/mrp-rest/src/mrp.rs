@@ -6,7 +6,7 @@
 use ::mrp::model::Port as MrpPort;
 use serde::Serialize;
 
-use crate::{Body, Cx, Ports, RestBridge, json, matches};
+use crate::{Body, Cx, Path, Ports, RestBridge, json};
 
 /// MRPHandler.Port
 #[derive(Debug, Serialize)]
@@ -40,22 +40,19 @@ fn ports<'a, B: RestBridge>(cx: &Cx<'a, B>) -> Vec<Port<'a>> {
         .collect()
 }
 
-pub(crate) fn route<B: RestBridge>(cx: &Cx<'_, B>, path: &[&str]) -> Option<Body> {
-    let is = |pattern: &[&str]| matches(path, pattern);
-    if path.is_empty() {
-        return Some(json(&Ports { port: ports(cx) }));
-    }
-    if is(&["port"]) {
-        return Some(json(&ports(cx)));
-    }
-    let port = cx.port(path.get(1)?)?;
-    if is(&["port", "*"]) {
-        Some(json(&Port::new(cx, port)))
-    } else if is(&["port", "*", "leave_time"]) {
-        Some(json(&leave_time(cx)))
-    } else if is(&["port", "*", "port_number"]) {
-        Some(json(&port.id.0))
-    } else {
-        None
+pub(crate) fn route<B: RestBridge>(cx: &Cx<'_, B>, path: Path<'_>) -> Option<Body> {
+    match path.key {
+        [] => Some(json(&Ports { port: ports(cx) })),
+        ["port"] => Some(json(&ports(cx))),
+        ["port", _, rest @ ..] => {
+            let port = cx.port(path.arg(1)?)?;
+            match rest {
+                [] => Some(json(&Port::new(cx, port))),
+                ["leave_time"] => Some(json(&leave_time(cx))),
+                ["port_number"] => Some(json(&port.id.0)),
+                _ => None,
+            }
+        }
+        _ => None,
     }
 }

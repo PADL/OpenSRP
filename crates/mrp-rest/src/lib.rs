@@ -46,31 +46,52 @@ pub fn handle<B: RestBridge>(
     let Some(segments) = http::path_segments(request.target) else {
         return Response::empty(Status::NotFound);
     };
-    let path: Vec<&str> = segments.iter().map(String::as_str).collect();
+    let raw: Vec<&str> = segments.iter().map(String::as_str).collect();
+    let folded: Vec<String> = segments.iter().map(|s| s.to_ascii_lowercase()).collect();
+    let key: Vec<&str> = folded.iter().map(String::as_str).collect();
+    let path = Path {
+        key: &key,
+        raw: &raw,
+    };
     let cx = Cx { controller, now };
-    match route(&cx, &path) {
+    match route(&cx, path) {
         Some(Ok(body)) => Response::json(body),
         Some(Err(_)) => Response::empty(Status::InternalServerError),
         None => Response::empty(Status::NotFound),
     }
 }
 
-fn route<B: RestBridge>(cx: &Cx<'_, B>, path: &[&str]) -> Option<Body> {
-    let (prefix, rest) = path.split_at_checked(3).unwrap_or((path, &[]));
-    let is = |pattern: &[&str]| matches(prefix, pattern);
-    if is(&["api", "device", "api_version"]) && rest.is_empty() {
-        return Some(json("0.0.0"));
+fn route<B: RestBridge>(cx: &Cx<'_, B>, path: Path<'_>) -> Option<Body> {
+    match path.key {
+        ["api", "device", "api_version"] => Some(json("0.0.0")),
+        ["api", "avb", "mrp", ..] => mrp::route(cx, path.skip(3)?),
+        ["api", "avb", "mvrp", ..] => mvrp::route(cx, path.skip(3)?),
+        ["api", "avb", "mmrp", ..] => mmrp::route(cx, path.skip(3)?),
+        ["api", "avb", "msrp", ..] => msrp::route(cx, path.skip(3)?),
+        _ => None,
     }
-    if is(&["api", "avb", "mrp"]) {
-        mrp::route(cx, rest)
-    } else if is(&["api", "avb", "mvrp"]) {
-        mvrp::route(cx, rest)
-    } else if is(&["api", "avb", "mmrp"]) {
-        mmrp::route(cx, rest)
-    } else if is(&["api", "avb", "msrp"]) {
-        msrp::route(cx, rest)
-    } else {
-        None
+}
+
+/// Path segments as sent, and ASCII lower-cased so literals in `key` patterns match
+/// without case; names, numbers and IDs are read from `raw`.
+#[derive(Debug, Clone, Copy)]
+struct Path<'p> {
+    key: &'p [&'p str],
+    raw: &'p [&'p str],
+}
+
+impl<'p> Path<'p> {
+    /// Segment `index` as sent.
+    fn arg(self, index: usize) -> Option<&'p str> {
+        self.raw.get(index).copied()
+    }
+
+    /// The path after its first `count` segments.
+    fn skip(self, count: usize) -> Option<Self> {
+        Some(Self {
+            key: self.key.get(count..)?,
+            raw: self.raw.get(count..)?,
+        })
     }
 }
 
@@ -94,15 +115,6 @@ impl<'a, B: RestBridge> Cx<'a, B> {
             .port(id)
             .map_or("", |port| port.name.as_str())
     }
-}
-
-/// A path matches a pattern of literals (ASCII case-insensitive) and `*` parameters.
-fn matches(path: &[&str], pattern: &[&str]) -> bool {
-    path.len() == pattern.len()
-        && path
-            .iter()
-            .zip(pattern)
-            .all(|(segment, p)| *p == "*" || segment.eq_ignore_ascii_case(p))
 }
 
 /// A rendered JSON document, or why it could not be rendered.
@@ -135,15 +147,6 @@ fn parse_mac(s: &str) -> Option<Eui48> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn route_patterns() {
-        assert!(matches(&["port", "lan0"], &["port", "*"]));
-        assert!(matches(&["PORT", "lan0"], &["port", "*"]));
-        assert!(!matches(&["port"], &["port", "*"]));
-        assert!(!matches(&["port", "lan0", "x"], &["port", "*"]));
-        assert!(!matches(&["ports", "lan0"], &["port", "*"]));
-    }
 
     #[test]
     fn mac_addresses_parse_as_swift_did() {
