@@ -326,6 +326,8 @@ public actor MSRPApplication<P: AVBPort>: BaseApplication, BaseApplicationEventO
 
   private var _pendingStreams = OrderedSet<MSRPStreamID>()
   private var _streamUpdateTask: Task<(), Never>?
+  // set by shutdown(): nothing is programmed into the bridge after it
+  private var _isShutdown = false
   // 35.2.2.8: streams whose registered FirstValue a peer tried to change; each stays Talker Failed
   // (code 16) until its talker withdraws (cleared in _withdrawStream). Keyed per ingress port so a
   // clean declaration of the same StreamID on another port cannot clear a genuine conflict.
@@ -621,7 +623,7 @@ public actor MSRPApplication<P: AVBPort>: BaseApplication, BaseApplicationEventO
   // Apply (or re-apply) a port's admission control -- the §6 in-domain drop set and the
   // boundary regeneration set -- only when either changed, so a recompute is a no-op otherwise.
   private func _applyPortFiltering(port: P, bridge: any MSRPAwareBridge<P>) async {
-    guard let _filtering else { return }
+    guard let _filtering, !_isShutdown else { return }
     let isEndStation = await controller?.isEndStation ?? false
     let state = PortAdmissionState(
       filter: _portInDomainSRClasses(port: port, isEndStation: isEndStation),
@@ -837,13 +839,27 @@ public actor MSRPApplication<P: AVBPort>: BaseApplication, BaseApplicationEventO
   // secure-admission ingress entries) so the switch stops forwarding reserved streams once no
   // participant manages them. In-memory state is discarded after, so the caches are not cleared.
   public func shutdown() async {
+    // final: the port removals that follow must not recompute and reprogram anything
+    _isShutdown = true
+    await _streamUpdateTask?.value
     for streamID in Array(_reservedGroupPorts.keys) {
       await _updateGroupReservations(streamID: streamID, params: nil, desired: [:])
     }
+    guard let controller, let bridge = controller.bridge as? any MSRPAwareBridge<P> else { return }
+    // return the shapers of ports with reservations to the no-reservation state
+    for (portID, portState) in _portStates where !portState.reservations.isEmpty {
+      guard let port = try? await controller.port(with: portID) else { continue }
+      do {
+        try await bridge.adjustCreditBasedShaper(
+          application: self, port: port, portState: portState, streams: [:]
+        )
+      } catch {
+        _logger.error("MSRP: failed to clear credit based shaper on port \(port): \(error)")
+      }
+    }
     // withdraw the per-port SR admission control here, while the bridge is still usable;
     // onContextRemoved otherwise resets it only after bridge.shutdown() tears the sockets down
-    guard let _filtering, let controller,
-          let bridge = controller.bridge as? any MSRPAwareBridge<P> else { return }
+    guard let _filtering else { return }
     for portID in Array(_portFilterApplied.keys) {
       guard let port = try? await controller.port(with: portID) else { continue }
       do {
@@ -2051,6 +2067,7 @@ extension MSRPApplication {
   }
 
   func _streamDidUpdate(_ streamID: MSRPStreamID) {
+    guard !_isShutdown else { return }
     _pendingStreams.append(streamID)
     guard _streamUpdateTask == nil else { return }
     _streamUpdateTask = Task { [weak self] in await self?._applyPendingStreamUpdates() }
@@ -2061,7 +2078,7 @@ extension MSRPApplication {
     // are not notified) and the per-indication resample, so plan straight
     // from the cache rather than re-query PTP for every port here (35.2.1).
     let isEndStation = await controller?.isEndStation ?? false
-    while !_pendingStreams.isEmpty {
+    while !_isShutdown, !_pendingStreams.isEmpty {
       let streamID = _pendingStreams.removeFirst()
       let plan = _makeStreamPlan(streamID, isEndStation: isEndStation)
       do { try await _applyStreamPlan(plan) }
@@ -2561,7 +2578,8 @@ extension MSRPApplication {
       // 35.2.1.4 h / 35.2.2.9: the boundary is derived live from the remaining Domain
       // registrations,
       // so a withdrawal needs no state update; a bridge only re-applies its hardware filtering
-      if await controller?.isEndStation != true,
+      // (not on a removed port, whose filtering onContextRemoved reset)
+      if _portStates[port.id] != nil, await controller?.isEndStation != true,
          let bridge = controller?.bridge as? any MSRPAwareBridge<P>
       {
         await _applyPortFiltering(port: port, bridge: bridge)

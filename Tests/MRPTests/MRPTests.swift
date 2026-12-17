@@ -197,6 +197,12 @@ actor MRPTestRecorder {
     cbs.append((port, queue, idleSlope))
   }
 
+  // per-port admission filtering writes in order: true = configure, false = unconfigure
+  private(set) var filteringOps = [(port: Int, configure: Bool)]()
+  func recordFiltering(port: Int, configure: Bool) {
+    filteringOps.append((port, configure))
+  }
+
   // ports whose egress queues (mqprio) MockBridge has configured
   private(set) var egressConfiguredPorts = Set<Int>()
   func recordEgressConfigured(port: Int) { egressConfiguredPorts.insert(port) }
@@ -608,8 +614,13 @@ extension MockBridge: MSRPAwareBridge {
   func configureFiltering(
     on port: P, type: MSRPFilteringType, requireIngressFdbEntry: Bool,
     filter: Set<SRclassID>, regenerate: Set<SRclassID>
-  ) async throws {}
-  func unconfigureFiltering(on port: P, type: MSRPFilteringType) async throws {}
+  ) async throws {
+    await recorder.recordFiltering(port: port.id, configure: true)
+  }
+
+  func unconfigureFiltering(on port: P, type: MSRPFilteringType) async throws {
+    await recorder.recordFiltering(port: port.id, configure: false)
+  }
 
   func configureEgressQueues(
     port: P,
@@ -6080,7 +6091,9 @@ extension MRPTests {
   // Like _makeRecomputeMSRP but seeds the controller's ports through the real port-add path, so
   // controller.isEndStation is false (>= 2 ports = a bridge). _makeRecomputeMSRP leaves the
   // controller's port set empty, which reads as an end station.
-  private func _makeBridgeMSRP(portIDs: [Int], leaveTime: Duration? = nil) async throws
+  private func _makeBridgeMSRP(
+    portIDs: [Int], leaveTime: Duration? = nil, filtering: MSRPFilteringType? = nil
+  ) async throws
     -> (MRPController<MockPort>, MSRPApplication<MockPort>, MRPTestRecorder)
   {
     let recorder = MRPTestRecorder()
@@ -6091,7 +6104,7 @@ extension MRPTests {
       logger: Logger(label: "com.padl.MRPTests.bridge"),
       timerConfiguration: MRPTimerConfiguration(leaveTime: leaveTime)
     )
-    let msrp = try await MSRPApplication(controller: controller)
+    let msrp = try await MSRPApplication(controller: controller, filtering: filtering)
     for port in ports {
       try await controller._didAdd(port: port)
     }
@@ -9066,6 +9079,88 @@ extension MRPTests {
       await recorder.fdbDeregister.count > deregBefore
     }
     XCTAssertTrue(withdrawn, "removing the talker port should withdraw the listener reservation")
+    _ = controller
+  }
+
+  // shutdown() is final: it returns the reserving ports' shapers to idleSlope 0, and the port
+  // removals that follow (in MRPController's shutdown order) program nothing more
+  func testShutdownClearsShapersAndIsFinal() async throws {
+    let (controller, msrp, recorder) = try await _makeBridgeMSRP(
+      portIDs: [0, 1, 2], filtering: .marvell
+    )
+    let streamID = MSRPStreamID(0x0001_0000_0000_0034)
+    let domain = MSRPDomainValue(srClassID: .A, srClassPriority: .CA, srClassVID: SR_PVID.vid)
+    for port in [0, 1, 2] {
+      try await _drive(msrp, port: port, attributeType: .domain, value: domain, event: .JoinIn)
+    }
+    try await _drive(
+      msrp, port: 0, attributeType: .talkerAdvertise,
+      value: _talkerAdvertise(streamID), event: .JoinIn
+    )
+    for port in [1, 2] {
+      try await _drive(
+        msrp, port: port, attributeType: .listener,
+        value: MSRPListenerValue(streamID: streamID), event: .JoinIn, subtype: .ready
+      )
+    }
+    let reserved = await _waitFor {
+      let cbs = await recorder.cbs
+      return await recorder.fdbMembers(mac: [0x91, 0xE0, 0xF0, 0x00, 0x00, 0x01])
+        .isSuperset(of: [1, 2]) && [1, 2].allSatisfy { port in
+          cbs.contains { $0.port == port && $0.idleSlope > 0 }
+        }
+    }
+    XCTAssertTrue(reserved)
+
+    await msrp.shutdown()
+    let registersAtShutdown = await recorder.fdbRegister.count
+    let filteringAtShutdown = await recorder.filteringOps.count
+    // the controller then removes each port: Forwarding-set exit, then context removal
+    for port in [1, 0, 2].map({ MockPort(id: $0) }) {
+      try await msrp.didChangeForwardingState(
+        port: port, stpPortState: .disabled, for: MAPBaseSpanningTreeContext
+      )
+      try await msrp.didRemove(contextIdentifier: MAPBaseSpanningTreeContext, with: [port])
+      try? await Task.sleep(nanoseconds: 200_000_000) // let flush indications and recomputes run
+    }
+
+    let cbs = await recorder.cbs
+    for port in [1, 2] {
+      let last = Dictionary(
+        cbs.filter { $0.port == port }.map { ($0.queue, $0.idleSlope) }
+      ) { _, new in new }
+      XCTAssertFalse(last.isEmpty)
+      XCTAssertTrue(last.values.allSatisfy { $0 == 0 }, "port \(port) shaper left at \(last)")
+    }
+    let registers = await recorder.fdbRegister.count
+    XCTAssertEqual(registers, registersAtShutdown, "no reservation re-installed after shutdown")
+    let lateFiltering = await recorder.filteringOps.dropFirst(filteringAtShutdown)
+      .filter(\.configure)
+    XCTAssertTrue(lateFiltering.isEmpty, "filtering re-applied after shutdown: \(lateFiltering)")
+    _ = controller
+  }
+
+  // a Domain Leave from a removed port's participant flush must not re-apply admission
+  // filtering that removal reset
+  func testPortRemovalDoesNotReapplyFiltering() async throws {
+    let (controller, msrp, recorder) = try await _makeBridgeMSRP(
+      portIDs: [0, 1], filtering: .marvell
+    )
+    let domain = MSRPDomainValue(srClassID: .A, srClassPriority: .CA, srClassVID: SR_PVID.vid)
+    try await _drive(msrp, port: 1, attributeType: .domain, value: domain, event: .JoinIn)
+    // the Domain join re-applies filtering with class A in the domain
+    let inDomain = await _waitFor {
+      await recorder.filteringOps.count(where: { $0.port == 1 && $0.configure }) == 2
+    }
+    XCTAssertTrue(inDomain)
+
+    try await msrp.didRemove(
+      contextIdentifier: MAPBaseSpanningTreeContext, with: [MockPort(id: 1)]
+    )
+    try? await Task.sleep(nanoseconds: 500_000_000) // let the flush's Leave indications run
+
+    let last = await recorder.filteringOps.last { $0.port == 1 }
+    XCTAssertEqual(last?.configure, false, "removed port's filtering must stay reset")
     _ = controller
   }
 }
