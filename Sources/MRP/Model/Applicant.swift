@@ -235,6 +235,7 @@ private extension Applicant.State {
           // Avnu ProAV Bridge specification 8.3: ignore state transition on
           // rLA! event if registrar state is MT and applicant state VO, AO, QO
         } else if flags.contains(.applicantOnlyParticipant) {
+          // Table 10-3 fn 1 (Applicant-Only: VO, not LO); fn 12 New-Only is not modelled
           self = .VO
         } else {
           self = .LO
@@ -261,6 +262,7 @@ private extension Applicant.State {
       switch self {
       case .VO:
         action = .s_
+        // Avnu ProAV Bridge 8.3: on txLA!, stay in VO (not LO) if the Registrar is MT
         if event == .txLA, registrarState.isRegistered {
           self = .LO
         }
@@ -294,6 +296,7 @@ private extension Applicant.State {
         fallthrough
       case .QO:
         action = .s_
+        // Avnu ProAV Bridge 8.3: on txLA!, stay in AO/QO (not LO) if the Registrar is MT
         if event == .txLA, registrarState.isRegistered {
           self = .LO
         }
@@ -334,6 +337,7 @@ private extension Applicant.State {
       case .AO:
         fallthrough
       case .QO:
+        // Avnu ProAV Bridge 8.3: on txLAF!, no transition to LO if the Registrar is MT
         if registrarState.isRegistered {
           self = .LO
         }

@@ -30,7 +30,7 @@ public enum RegistrarAdministrativeControl: Sendable {
 // Applicant declares, independent of what the Registrar records.
 public enum ApplicantAdministrativeControl: Sendable {
   case normalParticipant // declares normally in MRP exchanges
-  case newOnlyParticipant // declares, but a received LeaveAll returns it to VO, not LO (fn 12)
+  case newOnlyParticipant // a received LeaveAll returns it to VO, not LO (fn 1 behaviour)
 }
 
 // The Registrar and Applicant controls are orthogonal (10.7.7 vs 10.7.8): keep them as separate

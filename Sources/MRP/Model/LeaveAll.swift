@@ -88,6 +88,7 @@ private extension LeaveAll.State {
       action = .startLeaveAllTimer
       self = .Passive
     case .Flush:
+      // treated as Begin!; differs from 10.7.5.2/10.7.5.22, which treat Flush! as leavealltimer!
       action = .startLeaveAllTimer
       self = .Passive
     case .tx:

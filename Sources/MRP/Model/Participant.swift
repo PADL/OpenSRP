@@ -743,13 +743,13 @@ public final class Participant<A: Application>: Equatable, Hashable, CustomStrin
     case .normalParticipant:
       break
     case .newOnlyParticipant:
+      // differs from Table 10-3 fn 12 (New-Only acts only on Begin!, New!, tx!):
+      // this sets the Applicant-Only flag, whose behaviour is fn 1 (VO, not LO)
       flags.insert(.applicantOnlyParticipant)
     }
     if application.registrarLeaveImmediate {
       flags.insert(.leaveImmediate)
     }
-    // TODO: add flags for when attribute is empty, so Applicant State Machine can
-    // ignore transition to LO from VO/AO/QO when receiving rLA!, txLA!, or txLAF!
     return flags
   }
 

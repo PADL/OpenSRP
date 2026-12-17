@@ -182,6 +182,7 @@ private extension Registrar.State {
         self = .LV
       }
     case .Flush:
+      // Avnu ProAV Bridge 8.4: IN / Flush! emits Lv
       if self != .MT {
         action = .Lv
       }
@@ -190,6 +191,8 @@ private extension Registrar.State {
       if self == .IN {
         break
       }
+      // MT emits Lv on point-to-point: a reading of Table 10-4 fn a, whose
+      // placement in the table is ambiguous; not covered by Avnu ProAV Bridge
       if self == .LV || flags.contains(.operPointToPointMAC) {
         action = .Lv
       }
