@@ -194,6 +194,8 @@ struct MSRPPortState<P: AVBPort>: Sendable {
   // read. A definitive not-asCapable is an SR domain boundary (35.2.1); an unreadable PMC is
   // unknown, not false, and does not block -- mirroring the provisional latency path.
   var asCapable: Bool?
+  // link speed (kb/s) the shapers were last computed for; credits and admission depend on it
+  var linkSpeed: UInt
   // per-stream reported-latency guarantee first declared on this port (35.2.2.8.6); lives here so
   // it is dropped with the port state on removal.
   var configuredLatency = [MSRPStreamID: UInt32]()
@@ -247,6 +249,7 @@ struct MSRPPortState<P: AVBPort>: Sendable {
     let isAvbCapable = port.isAvbCapable || application._forceAvbCapable
     msrpPortEnabledStatus = isAvbCapable
     stpPortState = port.stpPortState ?? .forwarding
+    linkSpeed = port.linkSpeed
     srpClassVID = .init(uniqueKeysWithValues: application._allSRClassIDs.map { (
       $0,
       application._srPVid
@@ -736,6 +739,24 @@ public actor MSRPApplication<P: AVBPort>: BaseApplication, BaseApplicationEventO
 
     // Forwarding-set transitions arrive via didChangeForwardingState (the controller's single,
     // nil-lenient trigger), not sampled here: an AF_UNSPEC update carries no bridge-port state.
+
+    // a renegotiated link speed changes the credits (34.3, Annex L) and admission (35.2.4):
+    // reprogram the shapers for the current reservations and re-plan
+    var linkSpeedChanged = false
+    for port in context {
+      guard let previous = try? withPortState(port: port, {
+        defer { $0.linkSpeed = port.linkSpeed }
+        return $0.linkSpeed
+      }), previous != port.linkSpeed else { continue }
+      _logger.info("MSRP: port \(port) link speed changed from \(previous) to \(port.linkSpeed)")
+      linkSpeedChanged = true
+      if port.linkSpeed > 0, let bridge = controller?.bridge as? any MSRPAwareBridge<P> {
+        await _reprogramShapers(port: port, bridge: bridge)
+      }
+    }
+    if linkSpeedChanged {
+      _forceUpdateActiveStreams()
+    }
 
     for port in context {
       _logger.debug("MSRP: re-declaring domains for port \(port)")
@@ -1790,14 +1811,7 @@ extension MSRPApplication {
       talkers.insert(talkerRegistration)
     }
 
-    var streams = [SRclassID: [MSRPTSpec]]()
-
-    for talker in talkers {
-      guard let classID = portState
-        .reverseMapSrClassPriority(priority: talker.priorityAndRank.dataFramePriority)
-      else { continue }
-      streams[classID, default: []].append(talker.tSpec)
-    }
+    let streams = _shaperStreams(portState: portState, talkers: talkers)
 
     _logger.debug("MSRP: adjusting idle slope, port \(port), streams \(streams)")
 
@@ -1811,6 +1825,38 @@ extension MSRPApplication {
     } catch {
       _logger.error("MSRP: failed to adjust credit based shaper: \(error)")
       throw error
+    }
+  }
+
+  private func _shaperStreams(
+    portState: MSRPPortState<P>,
+    talkers: Set<MSRPTalkerAdvertiseValue>
+  ) -> [SRclassID: [MSRPTSpec]] {
+    var streams = [SRclassID: [MSRPTSpec]]()
+    for talker in talkers {
+      guard let classID = portState
+        .reverseMapSrClassPriority(priority: talker.priorityAndRank.dataFramePriority)
+      else { continue }
+      streams[classID, default: []].append(talker.tSpec)
+    }
+    return streams
+  }
+
+  // reprogram a port's shapers for its current reservations (e.g. after a link speed change)
+  private func _reprogramShapers(port: P, bridge: any MSRPAwareBridge<P>) async {
+    guard let participant = _participant(for: port.id),
+          let portState = _portStates[port.id] else { return }
+    let talkers = _findReservedTalkers(participant: participant)
+    guard !talkers.isEmpty else { return }
+    do {
+      try await bridge.adjustCreditBasedShaper(
+        application: self,
+        port: port,
+        portState: portState,
+        streams: _shaperStreams(portState: portState, talkers: talkers)
+      )
+    } catch {
+      _logger.error("MSRP: failed to reprogram credit based shaper on port \(port): \(error)")
     }
   }
 
