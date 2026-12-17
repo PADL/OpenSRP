@@ -644,17 +644,17 @@ public final class Participant<A: Application>: Equatable, Hashable, CustomStrin
   }
 
   private func rx(message: Message, eventSource: EventSource, leaveAll: inout Bool) throws {
-    for vectorAttribute in message.attributeList {
-      // 10.6 Protocol operation: process LeaveAll first.
-      if vectorAttribute.leaveAllEvent == .LeaveAll {
-        try _apply(
-          attributeType: message.attributeType,
-          protocolEvent: .rLA,
-          eventSource: eventSource
-        )
-        leaveAll = true
-      }
+    // 10.6, 10.7.5.20 b): rLA! is per Message, applied once before any of its events
+    if message.attributeList.contains(where: { $0.leaveAllEvent == .LeaveAll }) {
+      try _apply(
+        attributeType: message.attributeType,
+        protocolEvent: .rLA,
+        eventSource: eventSource
+      )
+      leaveAll = true
+    }
 
+    for vectorAttribute in message.attributeList {
       let packedEvents = try vectorAttribute.attributeEvents
       guard packedEvents.count >= vectorAttribute.numberOfValues else {
         throw MRPError.badVectorAttribute
