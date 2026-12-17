@@ -8432,6 +8432,176 @@ extension MRPTests {
     _ = controller
   }
 
+  // Runs `body`, returning false rather than hanging if it has not finished within `timeoutMs`
+  // (e.g. a recompute drain that never ends keeps the MSRP actor busy).
+  private func _finishes(
+    timeoutMs: Int, _ body: sending @escaping () async throws -> ()
+  ) async throws -> Bool {
+    final class Once: Sendable {
+      let fired = Atomic(false)
+      func fire() -> Bool {
+        fired.compareExchange(expected: false, desired: true, ordering: .relaxed).exchanged
+      }
+    }
+    let once = Once()
+    let work = Task { try await body() }
+    let result: Result<Bool, any Error> = await withCheckedContinuation { continuation in
+      Task {
+        let result = await work.result.map { true }
+        if once.fire() { continuation.resume(returning: result) }
+      }
+      Task {
+        try? await Task.sleep(for: .milliseconds(timeoutMs))
+        if once.fire() { continuation.resume(returning: .success(false)) }
+      }
+    }
+    return try result.get()
+  }
+
+  // registers a matching peer SR class A and B Domain on each port, so every port is in-domain
+  private func _declareDomains(_ msrp: MSRPApplication<MockPort>, ports: [Int]) async throws {
+    for port in ports {
+      for (srClassID, priority) in [(SRclassID.A, SRclassPriority.CA), (.B, .EE)] {
+        try await _drive(
+          msrp, port: port, attributeType: .domain,
+          value: MSRPDomainValue(
+            srClassID: srClassID, srClassPriority: priority, srClassVID: SR_PVID.vid
+          ),
+          event: .JoinIn
+        )
+      }
+    }
+  }
+
+  // A reserved stream is also declared Talker Advertise out the same egress with another
+  // AccumulatedLatency; it must count once when a further reservation computes what it displaces.
+  // Class A streams of 1000-octet frames (66,752 kb/s) on a 1 Gb/s egress: 11 fit the 750,000 kb/s
+  // budget, so all reserve; the 12th does not fit and fails alone with insufficientBandwidth.
+  func testRecomputeDisplacementCountsReservedStreamOnce() async throws {
+    // a non-zero per-hop latency makes the declared AccumulatedLatency differ from the registered
+    MockPort._latencyOverrides.withLock { $0 = [0: 500, 1: 500] }
+    defer { MockPort._latencyOverrides.withLock { $0.removeAll() } }
+    let (controller, msrp, recorder) = try await _makeBridgeMSRP(portIDs: [0, 1])
+    let count = 12
+    @Sendable
+    func sid(_ i: Int) -> MSRPStreamID {
+      MSRPStreamID(integerLiteral: 0x001B_C50A_CF00_0000 + UInt64(i))
+    }
+    let tSpec = MSRPTSpec(maxFrameSize: 1000, maxIntervalFrames: 1)
+
+    nonisolated(unsafe) let test = self // XCTestCase is not Sendable
+    let finished = try await _finishes(timeoutMs: 30000) {
+      for i in 1...count {
+        // refreshed each step, as a peer would, so LeaveAll cannot age the Domains out mid-test
+        try await test._declareDomains(msrp, ports: [0, 1])
+        try await test._drive(
+          msrp, port: 0, attributeType: .talkerAdvertise,
+          value: test._talkerAdvertise(
+            sid(i), dest: [0x91, 0xE0, 0xF0, 0x00, 0xFE, UInt8(i)], accumulatedLatency: 100_000,
+            rank: true, tSpec: tSpec
+          ),
+          event: .JoinIn
+        )
+        // the last stream cannot fit beside the reservations, so it is declared Failed at once
+        let declared: MSRPAttributeType = i < count ? .talkerAdvertise : .talkerFailed
+        let propagated = await test._waitFor { await _isDeclared(msrp, declared, sid(i), port: 1) }
+        XCTAssertTrue(propagated, "stream \(i) is declared \(declared) on the egress")
+        try await test._drive(
+          msrp, port: 1, attributeType: .listener,
+          value: MSRPListenerValue(streamID: sid(i)), event: .JoinIn, subtype: .ready
+        )
+        // a drain that never ends keeps the actor busy, so this read never returns
+        let expected: MSRPAttributeSubtype = i < count ? .ready : .askingFailed
+        let merged = await test._waitFor {
+          await _declaredListenerSubtype(msrp, sid(i), port: 0) == expected
+        }
+        XCTAssertTrue(merged, "stream \(i) Listener toward the Talker is \(expected)")
+      }
+    }
+    XCTAssertTrue(finished, "the MSRP actor must not be wedged by the recompute drain")
+    guard finished else { return }
+
+    for i in 1..<count {
+      let failure = await _declaredTalkerFailureCode(msrp, sid(i), port: 1)
+      XCTAssertNil(failure, "stream \(i) fits the class A budget and must not fail")
+      let listener = await _declaredListenerSubtype(msrp, sid(i), port: 0)
+      XCTAssertEqual(listener, .ready, "stream \(i) reserves on the egress")
+    }
+    let lastFailure = await _declaredTalkerFailureCode(msrp, sid(count), port: 1)
+    XCTAssertEqual(lastFailure, .insufficientBandwidth, "the stream over budget fails")
+    let lastListener = await _declaredListenerSubtype(msrp, sid(count), port: 0)
+    XCTAssertEqual(lastListener, .askingFailed, "the stream over budget reserves nothing")
+    // the class A queue's final idle slope is exactly the 11 admitted streams, within budget
+    let idleSlopes = await recorder.cbs.filter { $0.port == 1 }
+      .reduce(into: [UInt: Int]()) { $0[$1.queue] = $1.idleSlope }
+    XCTAssertEqual(idleSlopes.values.max(), 11 * 66752, "port 1 reserves the 11 admitted streams")
+    _ = controller
+  }
+
+  // Three ~267 Mb/s class A streams advertised from port 0 out ports 1 and 2; stream 2 reserves on
+  // port 1, stream 3 on port 2. Each port carries one reservation and two unreserved Advertises
+  // that each still fit beside it (35.2.4.3), so the drain must settle with nothing Failed.
+  func testRecomputeDisplacementAcrossPortsSettles() async throws {
+    let (controller, msrp, recorder) = try await _makeBridgeMSRP(portIDs: [0, 1, 2])
+    let streams = (1...3).map { MSRPStreamID(integerLiteral: 0x0001_0000_0000_0070 + UInt64($0)) }
+    let dests: [EUI48] = (1...3).map { [0x91, 0xE0, 0xF0, 0, 0, UInt8($0)] }
+
+    nonisolated(unsafe) let test = self // XCTestCase is not Sendable
+    let finished = try await _finishes(timeoutMs: 20000) {
+      try await test._declareDomains(msrp, ports: [0, 1, 2])
+      for (stream, dest) in zip(streams, dests) {
+        try await test._drive(
+          msrp, port: 0, attributeType: .talkerAdvertise,
+          value: test._thirdLimitClassATalker(stream, dest: dest), event: .JoinIn
+        )
+      }
+      let advertised = await test._waitFor {
+        for stream in streams {
+          for port in [1, 2] where await !_isDeclared(msrp, .talkerAdvertise, stream, port: port) {
+            return false
+          }
+        }
+        return true
+      }
+      XCTAssertTrue(advertised, "all three advertise out ports 1 and 2")
+      for (stream, port) in [(streams[1], 1), (streams[2], 2)] {
+        try await test._drive(
+          msrp, port: port, attributeType: .listener,
+          value: MSRPListenerValue(streamID: stream), event: .JoinIn, subtype: .ready
+        )
+        // a drain that never ends keeps the actor busy, so this read never returns
+        let merged = await test._waitFor {
+          await _declaredListenerSubtype(msrp, stream, port: 0) == .ready
+        }
+        XCTAssertTrue(merged, "\(stream) Listener toward the Talker is Ready")
+      }
+      // any re-plan (Domain, STP or asCapable event) must also leave the actor responsive
+      await msrp._streamDidUpdate(streams[1])
+      try? await Task.sleep(for: .milliseconds(100))
+      _ = await _isDeclared(msrp, .talkerAdvertise, streams[1], port: 1)
+    }
+    XCTAssertTrue(finished, "the MSRP actor must not be wedged by the recompute drain")
+    guard finished else { return }
+
+    for stream in streams {
+      for port in [1, 2] {
+        let failure = await _declaredTalkerFailureCode(msrp, stream, port: port)
+        XCTAssertNil(failure, "\(stream) fits beside port \(port)'s reservation; must not fail")
+      }
+    }
+    for stream in streams[1...] {
+      let listener = await _declaredListenerSubtype(msrp, stream, port: 0)
+      XCTAssertEqual(listener, .ready, "\(stream) reserves on its listener's port")
+    }
+    // each port reserves exactly its one stream: 4 frames * 1043 octets * 8 bits * 8000/s
+    for port in [1, 2] {
+      let idleSlopes = await recorder.cbs.filter { $0.port == port }
+        .reduce(into: [UInt: Int]()) { $0[$1.queue] = $1.idleSlope }
+      XCTAssertEqual(idleSlopes.values.max(), 267_008, "port \(port) reserves one stream")
+    }
+    _ = controller
+  }
+
   // a class-A talker sized so that two streams together exceed the 75% class-A limit on a
   // 1 Gbps link but one fits: 6 frames * (1000+43) bytes * 64 = 400,512 kbps (limit 750,000).
   private func _halfLimitClassATalker(
