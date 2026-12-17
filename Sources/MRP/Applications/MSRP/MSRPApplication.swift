@@ -194,7 +194,7 @@ struct MSRPPortState<P: AVBPort>: Sendable {
   // read. A definitive not-asCapable is an SR domain boundary (35.2.1); an unreadable PMC is
   // unknown, not false, and does not block -- mirroring the provisional latency path.
   var asCapable: Bool?
-  // link speed (kb/s) the shapers were last computed for; credits and admission depend on it
+  // last known non-zero link speed (kb/s); credits, admission and latency depend on it
   var linkSpeed: UInt
   // per-stream reported-latency guarantee first declared on this port (35.2.2.8.6); lives here so
   // it is dropped with the port state on removal.
@@ -742,17 +742,22 @@ public actor MSRPApplication<P: AVBPort>: BaseApplication, BaseApplicationEventO
     // Forwarding-set transitions arrive via didChangeForwardingState (the controller's single,
     // nil-lenient trigger), not sampled here: an AF_UNSPEC update carries no bridge-port state.
 
-    // a renegotiated link speed changes the credits (34.3, Annex L) and admission (35.2.4):
-    // reprogram the shapers for the current reservations and re-plan
+    // credits (34.3, Annex L), admission (35.2.4) and per-hop latency depend on the link speed;
+    // 0 is unknown (link down), not a speed, so it is neither recorded nor acted on
     var linkSpeedChanged = false
     for port in context {
-      guard let previous = try? withPortState(port: port, {
-        defer { $0.linkSpeed = port.linkSpeed }
-        return $0.linkSpeed
-      }), previous != port.linkSpeed else { continue }
-      _logger.info("MSRP: port \(port) link speed changed from \(previous) to \(port.linkSpeed)")
+      let linkSpeed = port.linkSpeed
+      guard linkSpeed != 0, let previous = try? withPortState(port: port, { portState in
+        let previous = portState.linkSpeed
+        if previous != linkSpeed {
+          portState.linkSpeed = linkSpeed
+          portState.invalidate() // re-sample the per-hop latency at the new speed
+        }
+        return previous
+      }), previous != linkSpeed else { continue }
+      _logger.info("MSRP: port \(port) link speed changed from \(previous) to \(linkSpeed)")
       linkSpeedChanged = true
-      if port.linkSpeed > 0, let bridge = controller?.bridge as? any MSRPAwareBridge<P> {
+      if let bridge = controller?.bridge as? any MSRPAwareBridge<P> {
         await _reprogramShapers(port: port, bridge: bridge)
       }
     }
