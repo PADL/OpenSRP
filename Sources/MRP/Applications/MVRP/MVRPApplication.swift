@@ -382,6 +382,8 @@ extension MVRPApplication {
     contextIdentifier: MAPContextIdentifier,
     with context: MAPContext<P>
   ) async throws {
+    // a VLAN context leaves a port that stays; only the port's removal drops its tracking
+    guard contextIdentifier == MAPBaseSpanningTreeContext else { return }
     // Participants are torn down (and their attributes flushed) by the context removal; just
     // drop our per-port tracking so a re-added port re-registers from scratch.
     for port in context {

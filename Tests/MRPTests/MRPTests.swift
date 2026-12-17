@@ -4076,6 +4076,66 @@ final class MRPTests: XCTestCase {
     _ = controller
   }
 
+  // A VLAN leaving a port that stays removes only that VLAN's context: the port's static
+  // tracking must survive it, so a static VLAN removed later is still withdrawn.
+  func testMVRPStaticVLANTrackingSurvivesVLANContextRemoval() async throws {
+    let recorder = MRPTestRecorder()
+    let ports: Set<MockPort> = [MockPort(id: 0, vlans: [2, 100, 101]), MockPort(id: 1)]
+    let controller = try await MRPController(
+      bridge: MockBridge(ports: ports, recorder: recorder),
+      logger: Logger(label: "com.padl.MRPTests.mvrp")
+    )
+    let mvrp = try await MVRPApplication(controller: controller)
+    for port in ports {
+      try await controller._didAdd(port: port)
+    }
+
+    // the VLAN notification, then the port update that removes the VLAN's context
+    for vlans: Set<UInt16> in [[2, 101], [2]] {
+      let port = MockPort(id: 0, vlans: vlans)
+      await mvrp._updateStaticVLANs(port: port)
+      try await controller._didUpdate(port: port)
+    }
+
+    let cleared = await _waitFor { await !_isVLANRegistered(mvrp, vid: 101, port: 0) }
+    XCTAssertTrue(cleared, "static VID 101 removed after VID 100 must still be withdrawn")
+    let still2 = await _isVLANRegistered(mvrp, vid: 2, port: 0)
+    XCTAssertTrue(still2, "static VID 2 must stay Registration Fixed")
+  }
+
+  // Removing one dynamic VLAN's context from a port must not forget the port's other dynamic
+  // VLANs: a later Leave for one of them must still remove its bridge entry.
+  func testMVRPDynamicVLANTrackingSurvivesVLANContextRemoval() async throws {
+    let recorder = MRPTestRecorder()
+    let controller = try await MRPController(
+      bridge: MockBridge(ports: [MockPort(id: 0), MockPort(id: 1)], recorder: recorder),
+      logger: Logger(label: "com.padl.MRPTests.mvrp"),
+      timerConfiguration: MRPTimerConfiguration(leaveTime: .seconds(1))
+    )
+    let mvrp = try await MVRPApplication(controller: controller)
+    try await controller._didAdd(port: MockPort(id: 0))
+    try await controller._didAdd(port: MockPort(id: 1))
+
+    try await _driveMVRP(mvrp, port: 0, vid: 100, event: .JoinIn)
+    try await _driveMVRP(mvrp, port: 0, vid: 101, event: .JoinIn)
+    let registered = await _waitFor { await recorder.vlanRegister.count == 2 }
+    XCTAssertTrue(registered, "both peer VIDs must be registered in the bridge")
+    // the kernel now lists both dynamic VLANs on port 0
+    try await controller._didUpdate(
+      port: MockPort(id: 0, vlans: [2, 100, 101], dynamicVlans: [100, 101])
+    )
+
+    try await _driveMVRP(mvrp, port: 0, vid: 100, event: .Lv)
+    let dereg100 = await _waitFor { await recorder.vlanDeregister.contains { $0.vlan.vid == 100 } }
+    XCTAssertTrue(dereg100, "VID 100 must be deregistered on Leave")
+    // the kernel drops VID 100, removing its context from port 0
+    try await controller._didUpdate(port: MockPort(id: 0, vlans: [2, 101], dynamicVlans: [101]))
+
+    try await _driveMVRP(mvrp, port: 0, vid: 101, event: .Lv)
+    let dereg101 = await _waitFor { await recorder.vlanDeregister.contains { $0.vlan.vid == 101 } }
+    XCTAssertTrue(dereg101, "VID 101 must still be deregistered after VID 100's context left")
+  }
+
   // A VLAN carrying BRIDGE_VLAN_INFO_DYNAMIC (port.dynamicVlans) is a peer registration
   // left over from a previous run: it must not be captured as static at startup.
   func testMVRPKernelDynamicVLANNotCapturedAsStatic() async throws {
