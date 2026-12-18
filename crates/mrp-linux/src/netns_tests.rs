@@ -11,7 +11,11 @@ use std::time::Duration;
 
 use mrp::model::Bridge;
 use mrp::model::{MrpFlags, PortId, TimerConfiguration};
-use mrp::msrp::{MsrpApplication, MsrpConfig};
+use mrp::msrp::MSRP_ETHER_TYPE;
+use mrp::msrp::cbs::CbsSlopes;
+use mrp::msrp::{
+    MsrpApplication, MsrpBridge, MsrpConfig, SrClassId, default_sr_class_priority_map,
+};
 use mrp::{Applications, Eui48, Ieee802Packet, MrpController};
 use netlink::IfIndex;
 
@@ -26,6 +30,7 @@ use crate::sys;
 
 const NETNS_ENV: &str = "MRP_LINUX_TEST_IN_NETNS";
 const MVRP_GROUP: [u8; 6] = [0x01, 0x80, 0xC2, 0x00, 0x00, 0x21];
+const MSRP_GROUP: [u8; 6] = [0x01, 0x80, 0xC2, 0x00, 0x00, 0x0E];
 const MVRP_ETHER_TYPE: u16 = 0x88F5;
 const NOW: Duration = Duration::from_secs(100);
 
@@ -466,6 +471,168 @@ fn run_until(event_loop: &mut EventLoop, mut done: impl FnMut(&EventLoop) -> boo
         }
     }
     false
+}
+
+#[test]
+fn internal_port_has_no_queues_or_shaper_to_configure() {
+    if !in_netns("netns_tests::internal_port_has_no_queues_or_shaper_to_configure") {
+        return;
+    }
+    // net has four TX queues; the internal port's two must not size the SR classes
+    sh("ip link add br0 type bridge && ip link set br0 up \
+        && ip link add net numtxqueues 4 type veth peer name netp numtxqueues 4 \
+        && ip link add es numtxqueues 2 type veth peer name es0 \
+        && for p in net es; do ip link set $p master br0 && ip link set $p up; done \
+        && ip link set netp up && ip link set es0 up \
+        && ip link add br1 type bridge && ip link add nk type dummy \
+        && ip link set nk master br1 && ip link set nk up");
+    // alone on a bridge, an internal port has no gPTP state to track; a link that
+    // reports no speed is given one, or nothing could be admitted on it
+    let mut alone = config("br1");
+    alone.internal_ports.insert("nk".to_owned());
+    let mut alone = LinuxBridge::new(alone).unwrap();
+    alone.start(NOW).unwrap();
+    assert!(!alone.ptp.cache.is_tracking());
+    let speedless = alone.ports.port(ifindex_of("nk")).unwrap();
+    assert_eq!(speedless.link_speed, 10_000_000);
+    drop(alone);
+
+    let mut config = config("br0");
+    config.internal_ports.insert("es".to_owned());
+    let mut bridge = LinuxBridge::new(config).unwrap();
+    bridge.start(NOW).unwrap();
+    let _ = bridge.take_events();
+    let port = bridge.ports.port(ifindex_of("es")).unwrap();
+    let priorities = default_sr_class_priority_map();
+    assert!(bridge.is_avb_capable(&port));
+    assert_eq!(bridge.tx_queue_count(), Some(4));
+    assert_eq!(
+        bridge.sr_class_priority_map(&port),
+        Some(priorities.clone())
+    );
+    assert_eq!(
+        bridge.port_tc_max_latency(&port, mrp::Pcp::Ca).ok(),
+        Some(0)
+    );
+    // every configuration step succeeds and leaves the interface alone
+    let queues = [(SrClassId::A, 4), (SrClassId::B, 3)].into();
+    bridge
+        .configure_egress_queues(&port, &priorities, &queues, false)
+        .unwrap();
+    bridge
+        .configure_ingress_queues(&port, &priorities, &queues, false)
+        .unwrap();
+    let slopes = CbsSlopes {
+        idle_slope: 5_696,
+        send_slope: -9_994_304,
+        hi_credit: 1,
+        lo_credit: -88,
+    };
+    bridge.set_credit_based_shaper(&port, 4, &slopes).unwrap();
+    bridge.set_flow_control(&port, false).unwrap();
+    let classes = BTreeSet::from([SrClassId::A, SrClassId::B]);
+    bridge
+        .configure_sr_class_filtering(&port, true, &classes, &classes)
+        .unwrap();
+    bridge.unconfigure_sr_class_filtering(&port).unwrap();
+    let qdiscs = output("tc qdisc show dev es");
+    assert!(
+        !qdiscs.contains("mqprio") && !qdiscs.contains("cbs"),
+        "{qdiscs}"
+    );
+    assert_eq!(bridge.sr_class_priority_map(&port), Some(priorities));
+    // a qdisc dump re-read leaves the internal port's priorities in place
+    assert!(bridge.refresh_priority_maps());
+    assert!(bridge.priority_maps.contains_key(&port.id));
+    // nor does a qdisc someone else puts on it, or taking the queues down, change them
+    sh("tc qdisc add dev es root handle 9000: mqprio num_tc 2 \
+        map 0 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 queues 1@0 1@1 hw 0");
+    for _ in 0..20 {
+        bridge.handle_netlink(NOW).unwrap();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    bridge.unconfigure_egress_queues(&port).unwrap();
+    assert!(output("tc qdisc show dev es").contains("mqprio"));
+    assert_eq!(
+        bridge.sr_class_priority_map(&port),
+        Some(default_sr_class_priority_map())
+    );
+    // it is capable only while its link is up
+    sh("ip link set es0 down");
+    let mut down = false;
+    for _ in 0..100 {
+        bridge.handle_netlink(NOW).unwrap();
+        down = !bridge.is_avb_capable(&port);
+        if down {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(down, "the internal port stayed capable with its link down");
+}
+
+/// An MSRPDU frame from `source` carrying one vector of `attribute_type`.
+fn msrpdu(source: [u8; 6], attribute_type: u8, first_value: &[u8], events: &[u8]) -> Vec<u8> {
+    let length = u8::try_from(first_value.len()).unwrap();
+    let list_length = u16::try_from(2 + first_value.len() + events.len() + 2).unwrap();
+    let values = if attribute_type == 4 { 2u16 } else { 1 };
+    let mut frame = MSRP_GROUP.to_vec();
+    frame.extend_from_slice(&source);
+    frame.extend_from_slice(&MSRP_ETHER_TYPE.to_be_bytes());
+    frame.extend_from_slice(&[0, attribute_type, length]);
+    frame.extend_from_slice(&list_length.to_be_bytes());
+    frame.extend_from_slice(&values.to_be_bytes());
+    frame.extend_from_slice(first_value);
+    frame.extend_from_slice(events);
+    frame.extend_from_slice(&[0; 4]);
+    frame.resize(60, 0);
+    frame
+}
+
+#[test]
+fn stream_is_reserved_toward_internal_port() {
+    if !in_netns("netns_tests::stream_is_reserved_toward_internal_port") {
+        return;
+    }
+    // the end station's port is a plain veth: one queue, nothing to offload a shaper to
+    sh(&format!(
+        "ip link add br0 type bridge vlan_filtering 1 && ip link set br0 up \
+        && ip link add net numtxqueues 4 type veth peer name netp numtxqueues 4 \
+        && ip link add es numtxqueues 1 type veth peer name es0 \
+        && for p in net es; do ip link set $p master br0 && ip link set $p up \
+        && bridge vlan add dev $p vid 2; done && ip link set netp up && ip link set es0 up \
+        && tc qdisc add dev net {MQPRIO}"
+    ));
+    let mut config = config("br0");
+    config.internal_ports.insert("es".to_owned());
+    let bridge = LinuxBridge::new(config).unwrap();
+    let mut event_loop = EventLoop::new(controller(bridge, Some(MsrpConfig::default()))).unwrap();
+    let talker = TxSocket::open(ifindex_of("netp").0).unwrap();
+    let listener = TxSocket::open(ifindex_of("es0").0).unwrap();
+    let (talker_mac, listener_mac) = ([0x02, 0, 0, 0, 0, 1], [0x02, 0, 0, 0, 0, 2]);
+    let send = |socket: &TxSocket, frame: Vec<u8>| {
+        socket.send(MSRP_GROUP, MSRP_ETHER_TYPE, &frame).unwrap();
+    };
+    // both neighbours declare SR classes B and A (JoinIn, JoinIn) on VLAN 2
+    let domain = [5, 2, 0, 2];
+    send(&talker, msrpdu(talker_mac, 4, &domain, &[42]));
+    send(&listener, msrpdu(listener_mac, 4, &domain, &[42]));
+    // a class A Talker Advertise (New) from the network, then a Listener Ready (JoinIn)
+    let stream = [0x02, 0, 0, 0, 0, 1, 0, 1];
+    let mut advertise = stream.to_vec();
+    advertise.extend_from_slice(&[0x91, 0xE0, 0xF0, 0, 0xFE, 1, 0, 2, 0, 224, 0, 1, 0x70]);
+    advertise.extend_from_slice(&1000u32.to_be_bytes());
+    send(&talker, msrpdu(talker_mac, 1, &advertise, &[0]));
+    let reserved = |_: &EventLoop| output("bridge mdb show").contains("port es grp 91:e0:f0");
+    assert!(!run_until(&mut event_loop, reserved));
+    send(&listener, msrpdu(listener_mac, 3, &stream, &[36, 0x80]));
+    assert!(
+        run_until(&mut event_loop, reserved),
+        "no reservation entry toward the internal port: {}",
+        output("bridge mdb show")
+    );
+    assert!(!output("tc qdisc show dev es").contains("cbs"));
+    drop(event_loop.shutdown());
 }
 
 #[test]

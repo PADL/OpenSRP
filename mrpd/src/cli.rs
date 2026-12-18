@@ -67,6 +67,10 @@ OPTIONS:
   --exclude-iface <exclude-iface>
                           Exclude physical interface (may be specified
                           multiple times)
+  --internal-iface <internal-iface>
+                          Bridge port that is a virtual link to an end station
+                          on this host: no queues, shaper or filtering are
+                          configured for it (may be specified multiple times)
   --exclude-vlan <exclude-vlan>
                           Exclude VLAN From MVRP (may be specified multiple
                           times)
@@ -193,6 +197,7 @@ pub struct Options {
     pub bridge_interface: String,
     pub qdisc_handle: u16,
     pub exclude_iface: Vec<String>,
+    pub internal_iface: Vec<String>,
     pub exclude_vlan: Vec<u16>,
     pub log_level: LogLevel,
     /// After `--enable-srp`, which selects MVRP and MSRP without MMRP.
@@ -220,6 +225,7 @@ impl Options {
             bridge_interface,
             qdisc_handle: 0x9000,
             exclude_iface: Vec::new(),
+            internal_iface: Vec::new(),
             exclude_vlan: Vec::new(),
             log_level: LogLevel::Info,
             enable_mmrp: false,
@@ -299,7 +305,7 @@ fn seconds(value: &str, name: &str) -> Result<Duration, CliError> {
     decimal_seconds(value).ok_or_else(|| invalid(value, name))
 }
 
-const VALUE_OPTIONS: [&str; 20] = [
+const VALUE_OPTIONS: [&str; 21] = [
     "bridge-interface",
     "q-disc-handle",
     "max-fan-in-ports",
@@ -311,6 +317,7 @@ const VALUE_OPTIONS: [&str; 20] = [
     "configure-filtering",
     "sr-p-vid",
     "exclude-iface",
+    "internal-iface",
     "exclude-vlan",
     "log-level",
     "pmc-uds-path",
@@ -387,6 +394,7 @@ fn apply_value(options: &mut Options, name: &str, value: &str) -> Result<(), Cli
         "configure-filtering" => options.configure_filtering = Some(parsed(value, name)?),
         "sr-p-vid" => msrp.sr_pvid = parsed(value, name)?,
         "exclude-iface" => options.exclude_iface.push(value.to_owned()),
+        "internal-iface" => options.internal_iface.push(value.to_owned()),
         "exclude-vlan" => options.exclude_vlan.push(parsed(value, name)?),
         "log-level" => options.log_level = parsed(value, name)?,
         "pmc-uds-path" => options.pmc_uds_path = Some(PathBuf::from(value)),
@@ -703,12 +711,16 @@ mod tests {
             "--exclude-iface",
             "eth0",
             "--exclude-iface=eth1",
+            "--internal-iface",
+            "es0p",
+            "--internal-iface=es1p",
             "--exclude-vlan",
             "1",
             "--exclude-vlan",
             "4094",
         ]);
         assert_eq!(o.exclude_iface, ["eth0", "eth1"]);
+        assert_eq!(o.internal_iface, ["es0p", "es1p"]);
         assert_eq!(o.exclude_vlan, [1, 4094]);
         // a single-value option repeated keeps the last
         assert_eq!(run(&["-q", "1", "-q", "2"]).qdisc_handle, 2);

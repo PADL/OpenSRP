@@ -69,6 +69,7 @@ fn bridge_config(options: &Options, timers: &TimerConfiguration) -> LinuxBridgeC
         pmc_uds_path: options.pmc_uds_path.clone(),
         pmc_transport_specific: options.pmc_transport_specific,
         port_exclusions: options.exclude_iface.iter().cloned().collect(),
+        internal_ports: options.internal_iface.iter().cloned().collect(),
         configure_nft_drop: options.configure_nft_drop,
         stp_poll_interval: timers.leave_time / 5,
     }

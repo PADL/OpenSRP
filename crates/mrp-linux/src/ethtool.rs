@@ -75,6 +75,12 @@ pub struct LinkSettings {
 }
 
 impl LinkSettings {
+    /// What a virtual link to this host is taken to be when it reports no speed (as veth).
+    pub const INTERNAL: Self = Self {
+        speed: 10_000,
+        duplex: DUPLEX_FULL,
+    };
+
     fn new(speed: u32, duplex: u8) -> Self {
         let speed = match speed {
             SPEED_UNKNOWN | LEGACY_SPEED_UNKNOWN => 0,
