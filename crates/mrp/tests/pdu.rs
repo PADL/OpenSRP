@@ -684,14 +684,14 @@ fn fragment_msrp_talkers_within_mtu() {
 
 #[test]
 fn fragment_mvrp_vectors_within_mtu() {
-    let vectors = (1..=2047u16)
+    let vectors = (1..=2046u16)
         .map(|i| vlan_vector(2 * i, &[JoinIn, Lv]))
         .collect();
     let messages = vec![Message::new(MVRP_VID_ATTRIBUTE_TYPE, vectors)];
     for mtu in [1500, 100, 12] {
         let pdus = Mrpdu::fragment(&Mvrp, messages.clone(), mtu);
         let values = fragment_values(&pdus, &Mvrp, mtu);
-        let expected: Vec<Vlan> = (1..=2047u16)
+        let expected: Vec<Vlan> = (1..=2046u16)
             .flat_map(|i| [Vlan(2 * i), Vlan(2 * i + 1)])
             .collect();
         assert_eq!(values, expected);
@@ -817,4 +817,12 @@ fn fragment_drops_a_bare_leave_all_vector_after_the_first_pdu() {
 #[should_panic(expected = "MAX_NUMBER_OF_VALUES")]
 fn vector_of_more_than_8191_events_is_rejected() {
     let _ = vlan_vector(1, &[JoinIn; 8192]);
+}
+
+#[test]
+fn test_mvrp_rejects_first_value_4095() {
+    let mut bytes = Mrpdu::new(0, vec![vlan_message(4094)]).to_bytes(&Mvrp);
+    let at = bytes.windows(2).position(|w| w == [0x0F, 0xFE]).unwrap();
+    bytes[at + 1] = 0xFF;
+    assert_eq!(parse(&bytes, &Mvrp).messages.len(), 0);
 }

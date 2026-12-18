@@ -904,3 +904,24 @@ fn dynamic_vlan_deregistration_failure_is_logged() {
             .is_none_or(|vids| !vids.contains(&Vlan(100)))
     );
 }
+
+// a vector counting past 4094 registers its values up to 4094 and never wraps (11.2.3.1.7)
+#[test]
+fn test_mvrp_vector_past_4094_registers_up_to_4094_only() {
+    let mut h = mvrp(&[0]);
+    let pdu = Mrpdu::new(
+        0,
+        vec![Message::new(
+            MVRP_VID_ATTRIBUTE_TYPE,
+            vec![VectorAttribute::new(
+                LeaveAllEvent::NullLeaveAllEvent,
+                Vlan(4090),
+                &[JoinIn; 10],
+            )],
+        )],
+    );
+    h.rx_pdu(&Mvrp, 0, &pdu);
+    assert!(h.wait(|h| h.bridge().vlan_register.iter().any(|(v, _)| v.0 == 4094)));
+    let registered: BTreeSet<u16> = h.bridge().vlan_register.iter().map(|(v, _)| v.0).collect();
+    assert_eq!(registered, (4090..=4094).collect::<BTreeSet<u16>>());
+}

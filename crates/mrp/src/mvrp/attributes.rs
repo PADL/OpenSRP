@@ -18,12 +18,15 @@ pub const MVRP_VID_ATTRIBUTE_TYPE: AttributeType = 1;
 /// MVRP's attribute value is the VID.
 pub type MvrpValue = Vlan;
 
+/// The highest VID an MVRP FirstValue may carry (11.2.3.1.7).
+pub const MVRP_MAX_VID: u16 = 4094;
+
 impl Vlan {
     /// # Errors
-    /// `Truncated`, or `InvalidAttributeValue` for a VID above 0xFFF.
+    /// `Truncated`, or `InvalidAttributeValue` for a VID above 4094 (11.2.3.1.7).
     pub fn parse(input: &mut Cursor<'_>) -> Result<Self> {
         match input.read_u16()? {
-            vid @ 0..=0xFFF => Ok(Self(vid)),
+            vid @ 0..=MVRP_MAX_VID => Ok(Self(vid)),
             _ => Err(CodecError::InvalidAttributeValue),
         }
     }
@@ -42,7 +45,7 @@ impl AttributeValue for Vlan {
         self.index()
             .checked_add(offset)
             .and_then(|vid| u16::try_from(vid).ok())
-            .filter(|vid| *vid <= 0xFFF)
+            .filter(|vid| *vid <= MVRP_MAX_VID)
             .map(Self)
             .ok_or(CodecError::InvalidAttributeValue)
     }
