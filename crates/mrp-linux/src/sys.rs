@@ -144,6 +144,9 @@ fn ethtool_len(data: &[u8]) -> Option<usize> {
     }
 }
 
+/// The ethtool ioctl, typed as this libc's request argument (glibc and musl differ).
+const SIOCETHTOOL: libc::Ioctl = 0x8946;
+
 /// `SIOCETHTOOL` on interface `name` with `data` as the command structure; `EINVAL`
 /// unless `data` holds all the kernel may write for its command.
 pub(crate) fn ethtool(fd: BorrowedFd<'_>, name: &str, data: &mut [u8]) -> io::Result<()> {
@@ -160,7 +163,7 @@ pub(crate) fn ethtool(fd: BorrowedFd<'_>, name: &str, data: &mut [u8]) -> io::Re
     }
     ifr.ifr_ifru.ifru_data = data.as_mut_ptr().cast();
     // SAFETY: ifr is live; data holds the whole command structure (checked above).
-    cvt(unsafe { libc::ioctl(fd.as_raw_fd(), libc::SIOCETHTOOL, &raw mut ifr) }).map(drop)
+    cvt(unsafe { libc::ioctl(fd.as_raw_fd(), SIOCETHTOOL, &raw mut ifr) }).map(drop)
 }
 
 pub(crate) fn epoll_create() -> io::Result<OwnedFd> {

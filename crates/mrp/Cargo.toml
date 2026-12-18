@@ -2,7 +2,8 @@
 name = "mrp"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+# the credit-based shaper arithmetic (src/msrp/cbs.rs) is BSD-3-Clause
+license = "Apache-2.0 AND BSD-3-Clause"
 authors.workspace = true
 
 [dependencies]

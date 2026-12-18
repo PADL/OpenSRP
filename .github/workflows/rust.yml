@@ -16,7 +16,7 @@ jobs:
           rustup update stable
           rustup default stable
           rustup component add rustfmt clippy
-          rustup target add wasm32-unknown-unknown
+          rustup target add wasm32-unknown-unknown armv7-unknown-linux-gnueabihf aarch64-unknown-linux-musl
           cargo --version
       - name: Format
         run: cargo fmt --all -- --check
@@ -28,3 +28,7 @@ jobs:
         run: cargo test --workspace --all-features
       - name: Core builds without an OS
         run: cargo check -p mrp -p mrp-rest --target wasm32-unknown-unknown
+      - name: Daemon compiles for 32-bit ARM and for musl
+        run: |
+          cargo check -p mrpd --all-features --target armv7-unknown-linux-gnueabihf
+          cargo check -p mrpd --all-features --target aarch64-unknown-linux-musl

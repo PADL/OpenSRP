@@ -4,3 +4,7 @@ linker = "aarch64-linux-gnu-gcc"
 
 [target.armv7-unknown-linux-gnueabihf]
 linker = "arm-linux-gnueabihf-gcc"
+
+# Fully static builds against musl need no C toolchain: rust-lld links them.
+[target.aarch64-unknown-linux-musl]
+linker = "rust-lld"

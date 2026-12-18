@@ -180,7 +180,7 @@ The REST status API (`-r`/`--rest-server-port`, queried by `tools/mrp`) is optio
 cargo build --release -p mrpd --features rest-api
 ```
 
-The release binary is a single file of about 1 MB. Rust code and its standard library are linked statically; only glibc (2.34 or later) and `libgcc_s` are linked dynamically. There are no other runtime dependencies. [packaging/build-mrpd.sh](packaging/build-mrpd.sh) builds a Debian package.
+The release binary is a single file of about 1 MB. Rust code and its standard library are linked statically; only glibc (2.34 or later) and `libgcc_s` are linked dynamically. There are no other runtime dependencies. [packaging/build-mrpd.sh](packaging/build-mrpd.sh) builds a Debian package. A fully static binary, with no dependency on glibc, can be built against musl: `cargo build --release -p mrpd --target aarch64-unknown-linux-musl` (the linker is set in `.cargo/config.toml`).
 
 ## Testing
 
