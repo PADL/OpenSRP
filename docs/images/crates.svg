@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 470" width="960" height="470" role="img" aria-label="Crate dependency graph: mrpd depends on mrp-linux, which depends on netlink, pmc, mstp, optionally mrp-rest, and on mrp; mrp-rest also depends on mrp.">
+<title>Crate dependency graph: mrpd depends on mrp-linux, which depends on netlink, pmc, mstp, optionally mrp-rest, and on mrp; mrp-rest also depends on mrp.</title>
+<style>
+.bg{fill:#fff}.box{fill:#f3f5f7;stroke:#d3d9de;stroke-width:1.5}.dark{fill:#101418}
+.t{fill:#101418;font:700 14px system-ui,-apple-system,"Segoe UI",Helvetica,Arial,sans-serif}.s{fill:#56616b;font:500 12px system-ui,-apple-system,"Segoe UI",Helvetica,Arial,sans-serif}.on{fill:#fff}
+.h{fill:#101418;font:700 13px system-ui,-apple-system,"Segoe UI",Helvetica,Arial,sans-serif}
+.arr{stroke:#101418;stroke-width:2;fill:none}.arr.m{stroke:#56616b;stroke-dasharray:5 4}.arr.f{stroke:#c0341d}
+.lab{font:700 12px system-ui,-apple-system,"Segoe UI",Helvetica,Arial,sans-serif;fill:#101418;paint-order:stroke;stroke:#fff;stroke-width:4px;stroke-linejoin:round}
+.lab.m{fill:#56616b}.lab.f{fill:#c0341d}
+.ah{fill:#101418}.ahm{fill:#56616b}.ahf{fill:#c0341d}
+.rule{stroke:#d3d9de}.life{stroke:#aab4bd;stroke-dasharray:4 4}
+.note{fill:#ffd84a}.notet{fill:#101418;font:600 12px system-ui,-apple-system,"Segoe UI",Helvetica,Arial,sans-serif}
+@media (prefers-color-scheme:dark){
+.bg{fill:#0d1117}.box{fill:#19212a;stroke:#313a43}.dark{fill:#eef1f4}
+.t,.h{fill:#eef1f4}.s{fill:#9ba7b3}.on{fill:#101418}
+.arr{stroke:#eef1f4}.arr.m{stroke:#9ba7b3}.arr.f{stroke:#ff8068}
+.lab{fill:#eef1f4;stroke:#0d1117}.lab.m{fill:#9ba7b3}.lab.f{fill:#ff8068}
+.ah{fill:#eef1f4}.ahm{fill:#9ba7b3}.ahf{fill:#ff8068}
+.rule{stroke:#313a43}.life{stroke:#4a555f}}
+</style>
+<rect class="bg" width="960" height="470" rx="12"/>
+<defs><marker id="a2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" class="ah"/></marker></defs>
+<rect class="dark" x="330" y="20" width="300" height="60" rx="8"/><text class="t on" x="350" y="45">mrpd</text><text class="s on" x="350" y="65">the binary: CLI, logging, systemd</text>
+<line class="arr" x1="480" y1="80" x2="480" y2="126" marker-end="url(#a2)"/>
+<rect class="box" x="330" y="130" width="300" height="70" rx="8"/><text class="t" x="350" y="155">mrp-linux</text><text class="s" x="350" y="174">bridge model, AF_PACKET, ethtool, epoll</text><text class="s" x="350" y="190">unsafe only in sys.rs</text>
+<line class="arr" x1="400" y1="200" x2="125" y2="264" marker-end="url(#a2)"/>
+<line class="arr" x1="440" y1="200" x2="365" y2="264" marker-end="url(#a2)"/>
+<line class="arr" x1="530" y1="200" x2="595" y2="264" marker-end="url(#a2)"/>
+<line class="arr m" x1="580" y1="200" x2="830" y2="264" marker-end="url(#a2)"/><text class="lab m" x="720" y="222">rest-api feature</text>
+<rect class="box" x="20" y="268" width="200" height="72" rx="8"/><text class="t" x="36" y="292">netlink</text><text class="s" x="36" y="311">rtnetlink, devlink, nftables</text><text class="s" x="36" y="327">unsafe only in sys.rs</text>
+<rect class="box" x="260" y="268" width="200" height="72" rx="8"/><text class="t" x="276" y="292">pmc</text><text class="s" x="276" y="311">PTP management client</text><text class="s" x="276" y="327">unsafe only in sys.rs</text>
+<rect class="box" x="500" y="268" width="200" height="72" rx="8"/><text class="t" x="516" y="292">mstp</text><text class="s" x="516" y="311">mstpd control client</text><text class="s" x="516" y="327">unsafe only in sys.rs</text>
+<rect class="box" x="740" y="268" width="200" height="72" rx="8" stroke-dasharray="6 4"/><text class="t" x="756" y="292">mrp-rest</text><text class="s" x="756" y="311">HTTP parsing, JSON status</text><text class="s" x="756" y="327">no OS: builds for wasm32</text>
+<line class="arr" x1="480" y1="200" x2="480" y2="386" marker-end="url(#a2)"/>
+<line class="arr" x1="840" y1="340" x2="634" y2="414" marker-end="url(#a2)"/>
+<rect class="dark" x="330" y="390" width="300" height="70" rx="8"/><text class="t on" x="350" y="415">mrp: the protocol core</text><text class="s on" x="350" y="434">MRP state machines, MAP, MVRP · MSRP · MMRP</text><text class="s on" x="350" y="450">no OS, no unsafe: builds for wasm32</text>
+</svg>

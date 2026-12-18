@@ -6,6 +6,21 @@ OpenSRP supports bridging with the standard Linux kernel interfaces for forwardi
 
 OpenSRP is written in Rust. The earlier Swift implementation, which this one was ported from, is on the `swift` branch.
 
+## How a stream reservation works
+
+A stream reservation has four steps. The figure shows a talker, two bridges that run `mrpd`, a listener and one other station.
+
+![Sequence diagram of a stream reservation through two bridges](docs/images/srp-reservation.svg)
+
+1. **Join the SR VLAN (MVRP).** Each port declares the SR VLAN (VID 2 by default). `mrpd` registers the VLAN on the port that receives the declaration. Then it declares the VLAN on the other ports.
+2. **Advertise the stream (MSRP).** The talker sends a Talker Advertise declaration. This declaration gives the stream ID, the SR class, the bandwidth and the accumulated latency. Each bridge makes sure that the egress port has sufficient bandwidth. Then it adds its own latency. MAP sends the declaration out of all the other ports, so the other station also receives it.
+3. **Accept the stream.** The listener sends a Listener Ready declaration. This declaration goes back to the talker along the same path. The other station does not reply.
+4. **Reserve the bandwidth.** A port that has a Talker Advertise and a Listener Ready makes a reservation. `mrpd` increases the CBS idle slope of the SR class on that egress port. It also adds an MDB entry for the stream destination address on that port. A Leave or a timeout removes the reservation.
+
+If an egress port does not have sufficient bandwidth, the bridge does not send Talker Advertise on that port. It sends Talker Failed. This declaration contains a failure code and the ID of the bridge that failed the stream. The listener replies with Listener Asking Failed. No port makes a reservation.
+
+![Sequence diagram of a failed reservation: Bridge B sends Talker Failed](docs/images/srp-reservation-failed.svg)
+
 ## Architecture
 
 The Cargo workspace contains:
@@ -17,6 +32,27 @@ The Cargo workspace contains:
 * `crates/mrp-linux`: the Linux platform: bridge and port model over netlink, `AF_PACKET` I/O, ethtool, an epoll event loop
 * `crates/mrp-rest`: the read-only REST status API, sans-IO: HTTP request parsing, routing over the controller and JSON rendering (builds for `wasm32-unknown-unknown`); `mrp-linux` serves it from its event loop
 * `mrpd`: the daemon: command line, logging and systemd notification
+
+![Crate dependency graph](docs/images/crates.svg)
+
+The figure shows the dependencies between the crates. `mrp` and `mrp-rest` do not use operating system interfaces. You can compile them for `wasm32-unknown-unknown`. In each of the other library crates, all `unsafe` code is in one file, `sys.rs`. The dashed arrow is optional: the `rest-api` feature enables it. `mrpd` also uses types from `mrp` directly. The figure does not show this dependency.
+
+### Interfaces of `mrpd`
+
+`mrpd` is not in the data path. The kernel bridge forwards the stream frames. `mrpd` sends and receives only the MRP control frames (MRPDUs). Then it changes the bridge configuration to agree with the reservations.
+
+![mrpd and the components that it uses](docs/images/mrpd-context.svg)
+
+`mrpd` uses these interfaces:
+
+* rtnetlink, to monitor the ports and VLANs, and to write VLAN, FDB and MDB entries
+* tc, to set the CBS idle slope for each SR class
+* nftables, so that the bridge does not flood MVRP and MMRP frames (see [Configuring](#configuring))
+* one `AF_PACKET` socket on each port, to send and receive MRPDUs
+* the `ptp4l` management socket (PMC), to get the link delay and the asCapable state
+* the `mstpd` control socket, to get the spanning-tree role of each port
+* the REST status API, which is optional (dashed arrow)
+* `sd_notify`, to tell systemd that `mrpd` is ready
 
 The netlink port snapshot gives the per-port Forwarding *state* used to gate declarations (802.1Q 35.1.3.1), but not the spanning-tree *role*. For that `mrpd` polls `mstpd` over its control socket (the `mstp` crate is a non-blocking client that links no GPL code), and uses the role to drive MRP topology-change events: Flush! on a Root/Alternate→Designated transition (10.7.5.2) and Re-declare! on Designated→Root/Alternate (10.7.5.3). Bridges without `mstpd` simply never see a role change and skip this path.
 
@@ -31,6 +67,14 @@ To distinguish an administrator's static VLAN from one `mrpd` itself added for a
 Because `mrpd` runs its own MVRP applicant/registrar and performs attribute propagation itself, do **not** also enable the Linux in-kernel MVRP applicant on a bridge port it manages (i.e. do not `ip link set dev <vlan-if> type vlan mvrp on` stacked over a managed port), and do not run a second MVRP daemon (such as [mvrpd](https://github.com/michael-dev/mvrpd)) against the same bridge. The kernel's 8021q MVRP applicant is still the correct way for a Linux *end station* to declare VLAN membership toward the bridge — that is a peer on the far end of a link, not a co-resident applicant. The pre-routing nftables drop rule (see below) is mandatory: it stops the bridge from flooding MVRP frames so that `mrpd` can propagate them itself.
 
 (If you wish to send AVTP packets from a local end station you should create a VLAN interface and read [this](https://tsn.readthedocs.io/vlan.html) document on configuring `egress-qos-map`, but bear in mind that OpenSRP end-station support is incomplete at the time of writing.)
+
+### Event loop
+
+`mrpd` uses one thread and one epoll loop. It does not use an async runtime or locks.
+
+![The mrpd event loop](docs/images/event-loop.svg)
+
+Each input is a file descriptor. The next timer deadline of the controller sets the `epoll_wait` timeout. The controller changes the bridge only through the `Bridge` trait. The tests use this trait to replace the kernel with a mock bridge. On each pass, the loop reads a maximum of 64 frames from each socket. Then a flood on one port cannot block the other ports.
 
 ## Configuring
 
