@@ -713,13 +713,14 @@ mod tests {
             "--exclude-iface=eth1",
             "--internal-iface",
             "es0p",
+            "--internal-iface=es1p",
             "--exclude-vlan",
             "1",
             "--exclude-vlan",
             "4094",
         ]);
         assert_eq!(o.exclude_iface, ["eth0", "eth1"]);
-        assert_eq!(o.internal_iface, ["es0p"]);
+        assert_eq!(o.internal_iface, ["es0p", "es1p"]);
         assert_eq!(o.exclude_vlan, [1, 4094]);
         // a single-value option repeated keeps the last
         assert_eq!(run(&["-q", "1", "-q", "2"]).qdisc_handle, 2);

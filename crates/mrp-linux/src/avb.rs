@@ -762,7 +762,7 @@ impl MsrpBridge for LinuxBridge {
         slopes: &CbsSlopes,
     ) -> Result<()> {
         if self.is_internal(port.id) {
-            // nothing to shape: the end station paces its own streams
+            // a virtual link has no rate to protect: streams toward the host go unshaped
             return Ok(());
         }
         let (index, _) = self.avb_member(port.id)?;
@@ -853,7 +853,7 @@ impl MsrpBridge for LinuxBridge {
             .member(index)
             .or_else(|| self.departed.get(&index))
             .is_some_and(|m| {
-                // a virtual link only has to be up: it has no speed or queues to judge
+                // a virtual link only has to be up: it has no queues or duplex to judge
                 if internal {
                     m.link.is_running()
                 } else {

@@ -25,6 +25,7 @@ use crate::avb::{FlowerClasses, IngressQueues, sr_class_priority_map};
 use crate::config::LinuxBridgeConfig;
 use crate::error::{Error, Result};
 use crate::ethtool::Ethtool;
+use crate::ethtool::LinkSettings;
 use crate::packet::{RxSocket, TxSocket};
 use crate::poller::{Poller, Token};
 use crate::ports::{Member, PortCache, ifindex, port_id};
@@ -111,7 +112,8 @@ pub struct LinuxBridge {
     gptp: bool,
     pub(crate) ingress: IngressQueues,
     pub(crate) flower: BTreeMap<PortId, FlowerClasses>,
-    /// Our SR class mqprio roots' priority maps, as the kernel holds them.
+    /// Each port's SR class priorities: as its mqprio root holds them, or the defaults
+    /// for an internal port.
     pub(crate) priority_maps: BTreeMap<PortId, SrClassPriorityMap>,
     /// Ports whose mqprio root could not be read: re-read on their next link change.
     pub(crate) unknown_priority_maps: BTreeSet<PortId>,
@@ -381,8 +383,12 @@ impl LinuxBridge {
     fn update_member(&mut self, now: Duration, link: Link, dump: Option<&VlanDump>) {
         let index = link.index();
         let name = link.name.clone();
-        let settings = self.ethtool.link_settings(&name);
+        let mut settings = self.ethtool.link_settings(&name);
         let internal = self.config.internal_ports.contains(&name);
+        // a virtual link may report no speed, and admission cannot work against none
+        if internal && settings.speed == 0 {
+            settings = LinkSettings::INTERNAL;
+        }
         let is_new = self.ports.update_member(link, settings, !internal);
         self.departed.remove(&index);
         if self.ports.has_vlan_db() {

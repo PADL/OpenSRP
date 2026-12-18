@@ -93,8 +93,8 @@ Exclude a physical interface from MRP processing. May be given more than once.
 .BI \-\-internal\-iface " name"
 Treat a bridge port as a virtual link to an end station on this host, such as
 one end of a veth pair. MRP runs on it as on any port, but no queues, shaper or
-filtering are configured for it and it has no gPTP port. May be given more than
-once.
+filtering are configured for it and it has no gPTP port. The interface must
+already have this name when it joins the bridge. May be given more than once.
 .TP
 .BI \-\-exclude\-vlan " vid"
 Exclude a VLAN from MVRP declaration/propagation. May be given more than once.
