@@ -1,0 +1,51 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 290" width="960" height="290" role="img" aria-label="Eight file descriptor sources feed epoll_wait, which wakes the MRP controller; the controller returns its next deadline and calls the Linux bridge.">
+<title>Eight file descriptor sources feed epoll_wait, which wakes the MRP controller; the controller returns its next deadline and calls the Linux bridge.</title>
+<style>
+.bg{fill:#fff}.box{fill:#f3f5f7;stroke:#d3d9de;stroke-width:1.5}.dark{fill:#101418}
+.t{fill:#101418;font:700 14px system-ui,-apple-system,"Segoe UI",Helvetica,Arial,sans-serif}.s{fill:#56616b;font:500 12px system-ui,-apple-system,"Segoe UI",Helvetica,Arial,sans-serif}.on{fill:#fff}
+.h{fill:#101418;font:700 13px system-ui,-apple-system,"Segoe UI",Helvetica,Arial,sans-serif}
+.arr{stroke:#101418;stroke-width:2;fill:none}.arr.m{stroke:#56616b;stroke-dasharray:5 4}.arr.f{stroke:#c0341d}
+.lab{font:700 12px system-ui,-apple-system,"Segoe UI",Helvetica,Arial,sans-serif;fill:#101418;paint-order:stroke;stroke:#fff;stroke-width:4px;stroke-linejoin:round}
+.lab.m{fill:#56616b}.lab.f{fill:#c0341d}
+.ah{fill:#101418}.ahm{fill:#56616b}.ahf{fill:#c0341d}
+.rule{stroke:#d3d9de}.life{stroke:#aab4bd;stroke-dasharray:4 4}
+.note{fill:#ffd84a}.notet{fill:#101418;font:600 12px system-ui,-apple-system,"Segoe UI",Helvetica,Arial,sans-serif}
+@media (prefers-color-scheme:dark){
+.bg{fill:#0d1117}.box{fill:#19212a;stroke:#313a43}.dark{fill:#eef1f4}
+.t,.h{fill:#eef1f4}.s{fill:#9ba7b3}.on{fill:#101418}
+.arr{stroke:#eef1f4}.arr.m{stroke:#9ba7b3}.arr.f{stroke:#ff8068}
+.lab{fill:#eef1f4;stroke:#0d1117}.lab.m{fill:#9ba7b3}.lab.f{fill:#ff8068}
+.ah{fill:#eef1f4}.ahm{fill:#9ba7b3}.ahf{fill:#ff8068}
+.rule{stroke:#313a43}.life{stroke:#4a555f}}
+</style>
+<rect class="bg" width="960" height="290" rx="12"/>
+<defs><marker id="a3" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" class="ah"/></marker></defs>
+<g>
+<rect class="box" x="20" y="14" width="190" height="28" rx="6"/><text class="s" x="32" y="33">netlink: links, VLANs</text>
+<rect class="box" x="20" y="48" width="190" height="28" rx="6"/><text class="s" x="32" y="67">netlink: qdisc changes</text>
+<rect class="box" x="20" y="82" width="190" height="28" rx="6"/><text class="s" x="32" y="101">AF_PACKET: MRPDUs</text>
+<rect class="box" x="20" y="116" width="190" height="28" rx="6"/><text class="s" x="32" y="135">ptp4l: PMC replies</text>
+<rect class="box" x="20" y="150" width="190" height="28" rx="6"/><text class="s" x="32" y="169">ptp4l: PMC events</text>
+<rect class="box" x="20" y="184" width="190" height="28" rx="6"/><text class="s" x="32" y="203">mstpd: port roles</text>
+<rect class="box" x="20" y="218" width="190" height="28" rx="6"/><text class="s" x="32" y="237">signalfd: SIGTERM, SIGINT</text>
+<rect class="box" x="20" y="252" width="190" height="28" rx="6"/><text class="s" x="32" y="271">REST: client connections</text>
+</g>
+<path class="arr" d="M210 28H236M210 62H236M210 96H236M210 130H236M210 164H236M210 198H236M210 232H236M210 266H236M236 28V266"/>
+<line class="arr" x1="236" y1="147" x2="266" y2="147" marker-end="url(#a3)"/>
+<rect class="dark" x="270" y="105" width="160" height="84" rx="8"/><text class="t on" x="286" y="132">epoll_wait</text><text class="s on" x="286" y="152">until an fd is ready</text><text class="s on" x="286" y="168">or the next deadline</text>
+<line class="arr" x1="430" y1="128" x2="536" y2="128" marker-end="url(#a3)"/><text class="lab" x="483" y="118" text-anchor="middle">ready fds</text>
+<line class="arr" x1="540" y1="170" x2="434" y2="170" marker-end="url(#a3)"/><text class="lab" x="485" y="192" text-anchor="middle">next deadline</text>
+<rect class="box" x="540" y="20" width="230" height="250" rx="8"/>
+<text class="t" x="556" y="46">MrpController</text>
+<text class="s" x="556" y="72">per port: a participant</text>
+<text class="s" x="556" y="94">applicant + registrar</text>
+<text class="s" x="556" y="110">for every attribute</text>
+<text class="s" x="556" y="132">LeaveAll, join and leave timers</text>
+<text class="s" x="556" y="154">MVRP · MSRP · MMRP apps</text>
+<text class="s" x="556" y="176">MAP: what one port registers,</text>
+<text class="s" x="556" y="192">the other ports declare</text>
+<text class="s" x="556" y="214">MSRP: admission, latency,</text>
+<text class="s" x="556" y="230">CBS slopes per port</text>
+<line class="arr" x1="770" y1="145" x2="816" y2="145" marker-end="url(#a3)"/>
+<rect class="dark" x="820" y="80" width="120" height="130" rx="8"/><text class="t on" x="834" y="106">LinuxBridge</text><text class="s on" x="834" y="130">send MRPDUs</text><text class="s on" x="834" y="150">VLAN, FDB, MDB</text><text class="s on" x="834" y="170">CBS, qdiscs</text><text class="s on" x="834" y="190">nftables</text>
+</svg>
