@@ -27,6 +27,9 @@ enum MVRPAttributeType: AttributeType, CaseIterable {
 
 public typealias MVRPVIDValue = VLAN
 
+/// The highest VID an MVRP FirstValue may carry (IEEE 802.1Q-2022 11.2.3.1.7).
+public let MVRPMaxVID: UInt16 = 4094
+
 extension VLAN: Value {
   public func serialize(into serializationContext: inout SerializationContext) throws {
     serializationContext.serialize(uint16: vid)
@@ -34,7 +37,7 @@ extension VLAN: Value {
 
   public init(parsing input: inout ParserSpan) throws {
     let newVid = try UInt16(parsing: &input, storedAsBigEndian: UInt16.self)
-    guard newVid <= 0xFFF else { throw MRPError.invalidAttributeValue }
+    guard newVid <= MVRPMaxVID else { throw MRPError.invalidAttributeValue }
     self.init(vid: newVid)
   }
 
@@ -50,7 +53,7 @@ extension VLAN: Value {
 
   public func makeValue(relativeTo index: UInt64) throws -> Self {
     let newVid = UInt64(vid) + index
-    guard newVid <= 0xFFF else { throw MRPError.invalidAttributeValue }
+    guard newVid <= UInt64(MVRPMaxVID) else { throw MRPError.invalidAttributeValue }
     return Self(vid: UInt16(newVid))
   }
 }

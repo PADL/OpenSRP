@@ -1336,7 +1336,7 @@ final class MRPTests: XCTestCase {
   }
 
   func testAttributeValueMatchesErrorHandling() {
-    let vlan1 = VLAN(vid: 4095) // Max valid VLAN ID
+    let vlan1 = VLAN(vid: 4094) // the highest VID MVRP carries (11.2.3.1.7)
 
     let av1 = AttributeValue<MSRPApplication<MockPort>>(
       type: 1,
@@ -1345,8 +1345,25 @@ final class MRPTests: XCTestCase {
     )
 
     // Test that invalid relative operations return false instead of throwing
-    // This should fail because 4095 + 1 = 4096 which is invalid for VLAN
+    // This should fail because 4094 + 1 = 4095 which is invalid for MVRP
     XCTAssertFalse(av1.matches(attributeType: 1, matching: .matchRelative((vlan1, 1))))
+  }
+
+  func testMVRPRefusesVID4095() throws {
+    XCTAssertThrowsError(try [UInt8]([0x0F, 0xFF]).withParserSpan { input in
+      try VLAN(parsing: &input)
+    })
+    XCTAssertEqual(try [UInt8]([0x0F, 0xFE]).withParserSpan { input in
+      try VLAN(parsing: &input)
+    }.vid, 4094)
+  }
+
+  func testMVRPVectorFrom4090StopsAt4094() throws {
+    let first = VLAN(vid: 4090)
+    XCTAssertEqual(try first.makeValue(relativeTo: 4).vid, 4094)
+    for index in UInt64(5)..<10 {
+      XCTAssertThrowsError(try first.makeValue(relativeTo: index))
+    }
   }
 
   func testMSRPTalkerAdvertiseEncoding() throws {
