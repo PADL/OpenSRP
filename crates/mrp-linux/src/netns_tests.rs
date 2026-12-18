@@ -11,7 +11,10 @@ use std::time::Duration;
 
 use mrp::model::Bridge;
 use mrp::model::{MrpFlags, PortId, TimerConfiguration};
-use mrp::msrp::{MsrpApplication, MsrpConfig};
+use mrp::msrp::cbs::CbsSlopes;
+use mrp::msrp::{
+    MsrpApplication, MsrpBridge, MsrpConfig, SrClassId, default_sr_class_priority_map,
+};
 use mrp::{Applications, Eui48, Ieee802Packet, MrpController};
 use netlink::IfIndex;
 
@@ -466,6 +469,62 @@ fn run_until(event_loop: &mut EventLoop, mut done: impl FnMut(&EventLoop) -> boo
         }
     }
     false
+}
+
+#[test]
+fn internal_port_has_no_queues_or_shaper_to_configure() {
+    if !in_netns("netns_tests::internal_port_has_no_queues_or_shaper_to_configure") {
+        return;
+    }
+    // net has four TX queues; the internal port's single queue must not size the SR classes
+    sh("ip link add br0 type bridge && ip link set br0 up \
+        && ip link add net numtxqueues 4 type veth peer name netp numtxqueues 4 \
+        && ip link add es type veth peer name es0 \
+        && for p in net es; do ip link set $p master br0 && ip link set $p up; done \
+        && ip link set netp up && ip link set es0 up");
+    let mut config = config("br0");
+    config.internal_ports.insert("es".to_owned());
+    let mut bridge = LinuxBridge::new(config).unwrap();
+    bridge.start(NOW).unwrap();
+    let _ = bridge.take_events();
+    let port = bridge.ports.port(ifindex_of("es")).unwrap();
+    let priorities = default_sr_class_priority_map();
+    assert!(bridge.is_avb_capable(&port));
+    assert_eq!(bridge.tx_queue_count(), Some(4));
+    assert_eq!(
+        bridge.sr_class_priority_map(&port),
+        Some(priorities.clone())
+    );
+    assert_eq!(bridge.as_capable(&port), None);
+    assert_eq!(
+        bridge.port_tc_max_latency(&port, mrp::Pcp::Ca).ok(),
+        Some(0)
+    );
+    // every configuration step succeeds and leaves the interface alone
+    let queues = [(SrClassId::A, 4), (SrClassId::B, 3)].into();
+    bridge
+        .configure_egress_queues(&port, &priorities, &queues, false)
+        .unwrap();
+    bridge
+        .configure_ingress_queues(&port, &priorities, &queues, false)
+        .unwrap();
+    let slopes = CbsSlopes {
+        idle_slope: 5_696,
+        send_slope: -9_994_304,
+        hi_credit: 1,
+        lo_credit: -88,
+    };
+    bridge.set_credit_based_shaper(&port, 4, &slopes).unwrap();
+    bridge.set_flow_control(&port, false).unwrap();
+    let qdiscs = output("tc qdisc show dev es");
+    assert!(
+        !qdiscs.contains("mqprio") && !qdiscs.contains("cbs"),
+        "{qdiscs}"
+    );
+    assert_eq!(bridge.sr_class_priority_map(&port), Some(priorities));
+    // a qdisc dump re-read leaves the internal port's priorities in place
+    assert!(bridge.refresh_priority_maps());
+    assert!(bridge.priority_maps.contains_key(&port.id));
 }
 
 #[test]

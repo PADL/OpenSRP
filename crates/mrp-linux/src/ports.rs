@@ -140,8 +140,14 @@ impl PortCache {
         }
     }
 
-    /// Records a member's `RTM_NEWLINK`; true if the port is new.
-    pub fn update_member(&mut self, link: Link, settings: LinkSettings) -> bool {
+    /// Records a member's `RTM_NEWLINK`; true if the port is new. `sizes_queues` is false
+    /// for a port whose transmit queues the SR classes are not laid out over.
+    pub fn update_member(
+        &mut self,
+        link: Link,
+        settings: LinkSettings,
+        sizes_queues: bool,
+    ) -> bool {
         let index = link.index();
         if let Some(n) = link.num_tx_queues.filter(|&n| n > 0) {
             self.tx_queues.insert(index, n);
@@ -166,7 +172,10 @@ impl PortCache {
             member.stp_state = derived;
         }
         // a port added later can only lower the queue count the SR classes are sized for
-        if is_new && let Some(n) = self.tx_queue_count(index) {
+        if is_new
+            && sizes_queues
+            && let Some(n) = self.tx_queue_count(index)
+        {
             self.min_tx_queues = Some(self.min_tx_queues.map_or(n, |m| m.min(n)));
         }
         is_new
@@ -330,7 +339,7 @@ mod tests {
     fn bridge_link_message_becomes_port() {
         let mut cache = PortCache::default();
         let link = bridge_port_message(3, IFF_UP | IFF_RUNNING);
-        assert!(cache.update_member(link, GIGABIT_FULL));
+        assert!(cache.update_member(link, GIGABIT_FULL, true));
         let port = cache.port(IfIndex(5)).unwrap();
         assert_eq!(port.id, PortId(5));
         assert_eq!(port.name, "lan1");
@@ -348,12 +357,16 @@ mod tests {
     #[test]
     fn unspec_message_keeps_last_stp_state() {
         let mut cache = PortCache::default();
-        cache.update_member(bridge_port_message(4, IFF_UP), LinkSettings::default());
+        cache.update_member(
+            bridge_port_message(4, IFF_UP),
+            LinkSettings::default(),
+            true,
+        );
         let mut unspec = bridge_port_message(0, IFF_UP | IFF_RUNNING);
         unspec.header.family = AF_UNSPEC;
         unspec.port_state = None;
         unspec.num_tx_queues = Some(8);
-        assert!(!cache.update_member(unspec, LinkSettings::default()));
+        assert!(!cache.update_member(unspec, LinkSettings::default(), true));
         let port = cache.port(IfIndex(5)).unwrap();
         assert_eq!(port.stp_port_state, Some(StpPortState::Blocking));
         assert!(port.is_operational);
@@ -386,7 +399,7 @@ mod tests {
     fn vlan_db_cache() -> PortCache {
         let mut cache = PortCache::default();
         cache.set_vlan_db(true);
-        cache.update_member(bridge_port_message(3, IFF_UP), GIGABIT_FULL);
+        cache.update_member(bridge_port_message(3, IFF_UP), GIGABIT_FULL, true);
         cache.set_vlans(
             IfIndex(5),
             &[
@@ -406,7 +419,7 @@ mod tests {
         assert_eq!(port.vlans, [Vlan(2), Vlan(10)].into());
         assert_eq!(port.dynamic_vlans, [Vlan(10)].into());
         // a later AF_BRIDGE link, without the dynamic flag, does not override the DB
-        cache.update_member(bridge_port_message(3, IFF_UP), GIGABIT_FULL);
+        cache.update_member(bridge_port_message(3, IFF_UP), GIGABIT_FULL, true);
         assert_eq!(
             cache.port(IfIndex(5)).unwrap().dynamic_vlans,
             [Vlan(10)].into()
@@ -489,11 +502,11 @@ mod tests {
     #[test]
     fn without_vlan_db_each_bridge_link_is_authoritative() {
         let mut cache = PortCache::default();
-        cache.update_member(bridge_port_message(3, IFF_UP), GIGABIT_FULL);
+        cache.update_member(bridge_port_message(3, IFF_UP), GIGABIT_FULL, true);
         assert_eq!(cache.pvid(IfIndex(5)), Some(1));
         let mut link = bridge_port_message(3, IFF_UP);
         link.bridge_vlans = Some(vec![vlan(4, BridgeVlanFlags::PVID)]);
-        cache.update_member(link, GIGABIT_FULL);
+        cache.update_member(link, GIGABIT_FULL, true);
         let port = cache.port(IfIndex(5)).unwrap();
         assert_eq!(port.pvid, Some(4));
         assert_eq!(port.vlans, [Vlan(4)].into());
@@ -503,7 +516,7 @@ mod tests {
         let mut unspec = bridge_port_message(3, IFF_UP);
         unspec.header.family = AF_UNSPEC;
         unspec.bridge_vlans = None;
-        cache.update_member(unspec, GIGABIT_FULL);
+        cache.update_member(unspec, GIGABIT_FULL, true);
         assert_eq!(cache.pvid(IfIndex(5)), Some(4));
     }
 
@@ -517,10 +530,10 @@ mod tests {
         other.header.index = IfIndex(6);
         other.num_tx_queues = Some(8);
         cache.seed_tx_queues(&[unspec, other]);
-        cache.update_member(bridge_port_message(3, IFF_UP), GIGABIT_FULL);
+        cache.update_member(bridge_port_message(3, IFF_UP), GIGABIT_FULL, true);
         let mut second = bridge_port_message(3, IFF_UP);
         second.header.index = IfIndex(6);
-        cache.update_member(second, GIGABIT_FULL);
+        cache.update_member(second, GIGABIT_FULL, true);
         assert_eq!(cache.min_tx_queue_count(), Some(4));
         assert!(cache.remove_member(IfIndex(5)).is_some());
         assert!(cache.port(IfIndex(5)).is_none());

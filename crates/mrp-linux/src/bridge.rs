@@ -208,6 +208,15 @@ impl LinuxBridge {
         self.config.port_exclusions.contains(name)
     }
 
+    /// Whether a port is a virtual link to an end station on this host.
+    pub(crate) fn is_internal(&self, port: PortId) -> bool {
+        let index = crate::ports::ifindex(port);
+        self.ports
+            .member(index)
+            .or_else(|| self.departed.get(&index))
+            .is_some_and(|m| self.config.internal_ports.contains(&m.link.name))
+    }
+
     /// A member's interface name, for logs.
     pub(crate) fn port_name_or_index(&self, index: IfIndex) -> String {
         self.ports
@@ -373,7 +382,8 @@ impl LinuxBridge {
         let index = link.index();
         let name = link.name.clone();
         let settings = self.ethtool.link_settings(&name);
-        let is_new = self.ports.update_member(link, settings);
+        let internal = self.config.internal_ports.contains(&name);
+        let is_new = self.ports.update_member(link, settings, !internal);
         self.departed.remove(&index);
         if self.ports.has_vlan_db() {
             match dump {
@@ -396,7 +406,8 @@ impl LinuxBridge {
             self.open_sockets(index);
             self.stp.request(now, port_id(index));
             // a link change may follow a gPTP restart on the port: refresh it now
-            if self.gptp {
+            // ptp4l has no port for a virtual link
+            if self.gptp && !internal {
                 self.ptp.track(now, port_id(index), &name);
             }
         }
@@ -457,9 +468,10 @@ impl LinuxBridge {
         let Some(mqprio) = qdisc.mqprio.as_ref() else {
             return;
         };
-        // a joining port's root is read when it joins
+        // a joining port's root is read when it joins; an internal port's is not ours
         if qdisc.handle().major() != self.config.qdisc_handle
             || !self.ports.is_member(qdisc.ifindex())
+            || self.is_internal(port_id(qdisc.ifindex()))
         {
             return;
         }

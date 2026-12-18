@@ -114,6 +114,10 @@ OPTIONS:
   --exclude-iface <exclude-iface>
                           Exclude physical interface (may be specified
                           multiple times)
+  --internal-iface <internal-iface>
+                          Bridge port that is a virtual link to an end station
+                          on this host: no queues, shaper or filtering are
+                          configured for it (may be specified multiple times)
   --exclude-vlan <exclude-vlan>
                           Exclude VLAN From MVRP (may be specified multiple
                           times)

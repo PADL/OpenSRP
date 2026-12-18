@@ -14,7 +14,7 @@ use mrp::msrp::cbs::CbsSlopes;
 use mrp::msrp::{
     AVB_MAX_FRAME_SIZE, MsrpBridge, MsrpDataFrameParameters, MsrpSystemId, PortLatencyError,
     ReservationRole, SrClassId, SrClassPriority, SrClassPriorityMap, SrClassQueues,
-    srp_port_tc_max_latency,
+    default_sr_class_priority_map, srp_port_tc_max_latency,
 };
 use netlink::{
     Cbs, DcbApp, DevlinkParamCmode, IfIndex, Mqprio, MqprioMode, MqprioShaper, TcHandle,
@@ -367,6 +367,12 @@ impl LinuxBridge {
     /// our own (un)configuration keep current afterwards.
     pub(crate) fn seed_avb_state(&mut self, index: IfIndex) {
         let port = crate::ports::port_id(index);
+        if self.is_internal(port) {
+            // no qdisc to read: the SR classes keep their default priorities
+            self.priority_maps
+                .insert(port, default_sr_class_priority_map());
+            return;
+        }
         self.refresh_priority_map(index, false);
         let pfc = self.read_pfc_enabled_priorities(port);
         self.pfc.insert(port, pfc);
@@ -406,7 +412,12 @@ impl LinuxBridge {
 
     /// Re-reads every member's mqprio root; false if any read failed.
     pub(crate) fn refresh_priority_maps(&mut self) -> bool {
-        let members: Vec<IfIndex> = self.ports.members().map(|(i, _)| i).collect();
+        let members: Vec<IfIndex> = self
+            .ports
+            .members()
+            .map(|(i, _)| i)
+            .filter(|&i| !self.is_internal(crate::ports::port_id(i)))
+            .collect();
         let mut ok = true;
         for index in members {
             ok &= self.refresh_priority_map(index, true);
@@ -617,10 +628,16 @@ impl MsrpBridge for LinuxBridge {
         filter: &BTreeSet<SrClassId>,
         regenerate: &BTreeSet<SrClassId>,
     ) -> Result<()> {
+        if self.is_internal(port.id) {
+            return Ok(());
+        }
         self.configure_filtering(port.id, require_ingress_reservation, filter, regenerate)
     }
 
     fn unconfigure_sr_class_filtering(&mut self, port: &Port) -> Result<()> {
+        if self.is_internal(port.id) {
+            return Ok(());
+        }
         self.unconfigure_filtering(port.id)
     }
 
@@ -632,6 +649,11 @@ impl MsrpBridge for LinuxBridge {
         queues: &SrClassQueues,
         force_avb_capable: bool,
     ) -> Result<()> {
+        if self.is_internal(port.id) {
+            // a virtual link has no queues: only the priorities are recorded
+            self.priority_maps.insert(port.id, priorities.clone());
+            return Ok(());
+        }
         let (index, _) = self.avb_member(port.id)?;
         let legacy = self.legacy_queues(index, queues, force_avb_capable)?;
         let mqprio = mqprio(priorities, queues, legacy)?;
@@ -649,6 +671,9 @@ impl MsrpBridge for LinuxBridge {
 
     /// Also undoes a port that has just left the bridge, or whose interface is gone.
     fn unconfigure_egress_queues(&mut self, port: &Port) -> Result<()> {
+        if self.is_internal(port.id) {
+            return Ok(());
+        }
         let index = crate::ports::ifindex(port.id);
         let handle = self.mqprio_handle();
         match self.rtnl.del_mqprio(index, handle, TcHandle::ROOT) {
@@ -667,6 +692,9 @@ impl MsrpBridge for LinuxBridge {
         queues: &SrClassQueues,
         force_avb_capable: bool,
     ) -> Result<()> {
+        if self.is_internal(port.id) {
+            return Ok(());
+        }
         let (index, member) = self.avb_member(port.id)?;
         let name = member.link.name.clone();
         let legacy = self.legacy_queues(index, queues, force_avb_capable)?;
@@ -733,6 +761,10 @@ impl MsrpBridge for LinuxBridge {
         queue: u32,
         slopes: &CbsSlopes,
     ) -> Result<()> {
+        if self.is_internal(port.id) {
+            // nothing to shape: the end station paces its own streams
+            return Ok(());
+        }
         let (index, _) = self.avb_member(port.id)?;
         let minor = u16::try_from(queue).map_err(|_| Error::InvalidArgument("queue"))?;
         let parent = TcHandle::new(self.config.qdisc_handle, minor);
@@ -780,6 +812,9 @@ impl MsrpBridge for LinuxBridge {
 
     /// 802.3x PAUSE on or off; skipped when already so, as applying it flaps the link.
     fn set_flow_control(&mut self, port: &Port, enabled: bool) -> Result<()> {
+        if self.is_internal(port.id) {
+            return Ok(());
+        }
         let name = self.port_name(port.id)?;
         let want = PauseParams {
             autoneg: enabled,
@@ -813,10 +848,18 @@ impl MsrpBridge for LinuxBridge {
     /// A removed port answers from its last-known link until the core has undone it.
     fn is_avb_capable(&self, port: &Port) -> bool {
         let index = crate::ports::ifindex(port.id);
+        let internal = self.is_internal(port.id);
         self.ports
             .member(index)
             .or_else(|| self.departed.get(&index))
-            .is_some_and(|m| is_avb_capable(m, self.ports.tx_queue_count(index)))
+            .is_some_and(|m| {
+                // a virtual link only has to be up: it has no speed or queues to judge
+                if internal {
+                    m.link.is_running()
+                } else {
+                    is_avb_capable(m, self.ports.tx_queue_count(index))
+                }
+            })
     }
 
     fn as_capable(&self, port: &Port) -> Option<bool> {
@@ -833,6 +876,10 @@ impl MsrpBridge for LinuxBridge {
         port: &Port,
         _priority: SrClassPriority,
     ) -> std::result::Result<i64, PortLatencyError<Error>> {
+        if self.is_internal(port.id) {
+            // no wire and no gPTP port: the hop adds nothing
+            return Ok(0);
+        }
         let (_, member) = self.avb_member(port.id).map_err(PortLatencyError::Failed)?;
         tc_max_latency(
             self.ptp.cache.mean_link_delay(port.id),
