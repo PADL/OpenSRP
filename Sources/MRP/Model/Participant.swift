@@ -249,18 +249,30 @@ public final class Participant<A: Application>: Equatable, Hashable, CustomStrin
     }
   }
 
-  private func _tx() async throws -> Bool {
+  private func _tx() async throws {
     guard let application, let controller else { throw MRPError.internalError }
-    guard let pdu = try _txDequeue() else { return false }
-    _debugLogPdu(pdu, direction: .tx)
-    try await controller.bridge.tx(
-      pdu: pdu,
-      for: application,
-      contextIdentifier: contextIdentifier,
-      on: port,
-      controller: controller
-    )
-    return true
+    let pdus = try _txDequeue()
+    // count the opportunity once, before its frames' awaits let another opportunity run
+    if !pdus.isEmpty, port.isPointToPoint {
+      _transmissionOpportunityTimestamps.append(ContinuousClock.now)
+    }
+    // one frame per MRPDU; a failed frame does not stop the rest, and the first error is rethrown
+    var firstError: Error?
+    for pdu in pdus {
+      _debugLogPdu(pdu, direction: .tx)
+      do {
+        try await controller.bridge.tx(
+          pdu: pdu,
+          for: application,
+          contextIdentifier: contextIdentifier,
+          on: port,
+          controller: controller
+        )
+      } catch {
+        if firstError == nil { firstError = error }
+      }
+    }
+    if let firstError { throw firstError }
   }
 
   // If operPointToPointMAC is TRUE, a request for a transmit opportunity should
@@ -337,19 +349,13 @@ public final class Participant<A: Application>: Equatable, Hashable, CustomStrin
       try _apply(protocolEvent: .tx, eventSource: eventSource)
     }
 
-    let didTransmit = try await _tx()
+    try await _tx()
 
-    // If events remain (e.g., arrived during TX processing or didn't fit in PDU),
+    // If events remain (e.g., arrived during TX processing),
     // request another TX opportunity. Note: isRunning returns false at this point
     // because _fire() cleared the task reference before calling this callback, but
     // applicant state transitions may have already scheduled a new timer via
     // _requestTxOpportunity(). Only reschedule if we have pending work.
-    if didTransmit, port.isPointToPoint {
-      _transmissionOpportunityTimestamps.append(ContinuousClock.now)
-    }
-
-    // if events remain (e.g., arrived during TX processing or didn't fit in PDU),
-    // request another TX opportunity
     if !_enqueuedEvents.isEmpty {
       _scheduleTxOpportunity(eventSource: eventSource)
     }
@@ -462,9 +468,10 @@ public final class Participant<A: Application>: Equatable, Hashable, CustomStrin
     )
   }
 
-  private func _chunkAttributeEvents(_ attributeEvents: [EnqueuedEvent<A>.AttributeEvent])
-    -> [[EnqueuedEvent<A>.AttributeEvent]]
-  {
+  private func _chunkAttributeEvents(
+    _ attributeEvents: [EnqueuedEvent<A>.AttributeEvent],
+    maxValues: Int
+  ) -> [[EnqueuedEvent<A>.AttributeEvent]] {
     guard !attributeEvents.isEmpty else { return [] }
 
     // Helper function to trim trailing optional events and add chunk if non-empty
@@ -492,10 +499,10 @@ public final class Participant<A: Application>: Equatable, Hashable, CustomStrin
     var currentChunk: [EnqueuedEvent<A>.AttributeEvent] = []
 
     for attributeEvent in attributeEvents {
-      if let previous = currentChunk.last,
+      if let previous = currentChunk.last, currentChunk.count < maxValues,
          chains(after: previous.attributeValue, to: attributeEvent.attributeValue)
       {
-        // Value continues the increment chain, include it for now
+        // Value continues the increment chain and the vector has room, include it for now
         currentChunk.append(attributeEvent)
       } else {
         // Event would start a new chunk - finish current chunk first
@@ -519,7 +526,7 @@ public final class Participant<A: Application>: Equatable, Hashable, CustomStrin
   // Closures, not \.keyPath: on this transmit hot path a keypath literal over the generic
   // event type builds a runtime KeyPath object and projects through it; a closure calls the
   // getter directly. Do not let preferKeyPath rewrite these back.
-  private func _packMessages(with events: EnqueuedEvents) throws -> [Message] {
+  private func _packMessages(with events: EnqueuedEvents, maxLength: Int) throws -> [Message] {
     guard let application else { throw MRPError.internalError }
 
     var messages = [Message]()
@@ -531,15 +538,20 @@ public final class Participant<A: Application>: Equatable, Hashable, CustomStrin
       let events = eventValue.values.filter { !$0.isLeaveAll }.map { $0.unsafeAttributeEvent }
       let keys = events.map { $0.attributeValue.index }
       let attributeEvents = events.indices.sorted { keys[$0] < keys[$1] }.map { events[$0] }
-      let attributeEventChunks = _chunkAttributeEvents(attributeEvents)
+      let hasSubtype = application.hasAttributeSubtype(for: attributeType)
+      let maxValues = try MRPDU.maxVectorValues(
+        firstValueLength: attributeEvents.first?.attributeValue.value.serialized().count ?? 0,
+        hasSubtype: hasSubtype,
+        hasAttributeListLength: application.hasAttributeListLength,
+        maxLength: maxLength
+      )
+      let attributeEventChunks = _chunkAttributeEvents(attributeEvents, maxValues: maxValues)
 
       var vectorAttributes: [VectorAttribute<AnyValue>] = attributeEventChunks
         .compactMap { attributeEventChunk in
           guard !attributeEventChunk.isEmpty else { return nil }
 
-          let attributeSubtypes: [AttributeSubtype]? = if application
-            .hasAttributeSubtype(for: attributeType)
-          {
+          let attributeSubtypes: [AttributeSubtype]? = if hasSubtype {
             Array(attributeEventChunk.map { $0.attributeValue.attributeSubtype! })
           } else {
             nil
@@ -627,20 +639,25 @@ public final class Participant<A: Application>: Equatable, Hashable, CustomStrin
     }
   }
 
-  private func _txDequeue() throws -> MRPDU? {
+  private func _txDequeue() throws -> [MRPDU] {
     _assertIsolatedToApplication()
 
     guard let application else { throw MRPError.internalError }
 
-    let enqueuedMessages = try _packMessages(with: _enqueuedEvents)
+    // the MTU is the L2 payload, which each MRPDU must fit (10.8.2.8 c)
+    let maxLength = Int(clamping: port.mtu)
+    let enqueuedMessages = try _packMessages(with: _enqueuedEvents, maxLength: maxLength)
+    let pdus = try MRPDU.fragment(
+      messages: enqueuedMessages,
+      protocolVersion: application.protocolVersion,
+      hasAttributeListLength: application.hasAttributeListLength,
+      maxLength: maxLength
+    ) { length in
+      _logger.warning("\(self): \(length)-octet vector exceeds the port MTU \(maxLength)")
+    }
     _enqueuedEvents.removeAll()
 
-    guard !enqueuedMessages.isEmpty else { return nil }
-
-    return MRPDU(
-      protocolVersion: application.protocolVersion,
-      messages: enqueuedMessages
-    )
+    return pdus
   }
 
   private func rx(message: Message, eventSource: EventSource, leaveAll: inout Bool) throws {

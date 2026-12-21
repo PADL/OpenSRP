@@ -155,6 +155,20 @@ actor MRPTestRecorder {
     txPackets.append((port, payload))
   }
 
+  // per-port transmit attempts (0-based) MockBridge.tx should fail, and attempts made so far
+  private var failTxAttempts = [Int: Set<Int>]()
+  private(set) var txAttempts = [Int: Int]()
+
+  func setFailTx(port: Int, attempts: Set<Int>) {
+    failTxAttempts[port] = attempts
+  }
+
+  func shouldFailTx(port: Int) -> Bool {
+    let attempt = txAttempts[port, default: 0]
+    txAttempts[port] = attempt + 1
+    return failTxAttempts[port]?.contains(attempt) ?? false
+  }
+
   func recordStpStatusQuery(port: Int) {
     stpStatusQueries.append(port)
   }
@@ -608,6 +622,9 @@ struct MockBridge: MRP.Bridge, CustomStringConvertible {
     on port: P,
     controller: isolated MRPController<P>
   ) async throws {
+    if await recorder.shouldFailTx(port: port.id) {
+      throw MRPError.internalError // simulate a transient send failure
+    }
     await recorder.recordTx(port: port.id, payload: packet.payload)
   }
 }
@@ -10683,5 +10700,546 @@ final class OrganizationExtensionTLVTests: XCTestCase {
     var context = SerializationContext()
     try tlv.serialize(into: &context)
     XCTAssertEqual(context.bytes, bytes)
+  }
+}
+
+// MARK: - MRPDU fragmentation within the port MTU (10.8.2.8 c)
+
+private func _serialize(_ pdu: MRPDU, _ application: some Application) throws -> [UInt8] {
+  var serializationContext = SerializationContext()
+  try pdu.serialize(into: &serializationContext, application: application)
+  return serializationContext.bytes
+}
+
+// every value each fragment carries, in order, asserting each fits `maxLength` and parses alone
+private func _fragmentValues(
+  _ pdus: [MRPDU],
+  _ application: some Application,
+  maxLength: Int,
+  file: StaticString = #filePath,
+  line: UInt = #line
+) throws -> [AnyValue] {
+  var values = [AnyValue]()
+  for pdu in pdus {
+    let bytes = try _serialize(pdu, application)
+    XCTAssertLessThanOrEqual(
+      bytes.count,
+      maxLength,
+      "MRPDU exceeds the MTU",
+      file: file,
+      line: line
+    )
+    let parsed = try bytes.withParserSpan { try MRPDU(parsing: &$0, application: application) }
+    XCTAssertEqual(
+      try _serialize(parsed, application), bytes, "a fragment must parse alone", file: file,
+      line: line
+    )
+    for vector in parsed.messages.flatMap(\.attributeList) {
+      XCTAssertLessThanOrEqual(vector.numberOfValues, VectorHeader.maxNumberOfValues)
+      for i in 0..<UInt64(vector.numberOfValues) {
+        try values.append(vector.firstValue.makeValue(relativeTo: i))
+      }
+    }
+  }
+  return values
+}
+
+// VIDs (or MMRP MAC indices) carried in the PDUs recorded on a port
+private func _recordedVIDs(
+  _ recorder: MRPTestRecorder,
+  _ mvrp: MVRPApplication<MockPort>,
+  port: Int
+) async -> [[UInt16]] {
+  var frames = [[UInt16]]()
+  for packet in await recorder.txPackets where packet.port == port {
+    guard let pdu = try? packet.payload.withParserSpan({ input in
+      try MRPDU(parsing: &input, application: mvrp)
+    }) else { continue }
+    var vids = [UInt16]()
+    for vector in pdu.messages.flatMap(\.attributeList) {
+      for i in 0..<UInt64(vector.numberOfValues) {
+        if let vlan = try? vector.firstValue.value.makeValue(relativeTo: i) as? VLAN {
+          vids.append(vlan.vid)
+        }
+      }
+    }
+    frames.append(vids)
+  }
+  return frames
+}
+
+private func _scatteredTalker(_ i: UInt64) -> MSRPTalkerAdvertiseValue {
+  MSRPTalkerAdvertiseValue(
+    streamID: MSRPStreamID(integerLiteral: 0x001B_C50A_CF00_0000 + 2 * i),
+    dataFrameParameters: MSRPDataFrameParameters(
+      destinationAddress: try! (0x91E0_F000_FE00 + 2 * i).asEUI48(),
+      vlanIdentifier: 2
+    ),
+    tSpec: MSRPTSpec(maxFrameSize: 100, maxIntervalFrames: 1),
+    priorityAndRank: MSRPPriorityAndRank(dataFramePriority: .CA, rank: true),
+    accumulatedLatency: 100_000
+  )
+}
+
+extension MRPTests {
+  private func _makeMVRPWithMTU(
+    _ mtu: UInt,
+    timerConfiguration: MRPTimerConfiguration = MRPTimerConfiguration(
+      leaveTime: .seconds(1),
+      periodicTime: .zero
+    )
+  ) async throws -> (MRPController<MockPort>, MVRPApplication<MockPort>, MRPTestRecorder) {
+    let recorder = MRPTestRecorder()
+    let ports: Set<MockPort> = [
+      MockPort(id: 0, vlans: [], mtu: 1500),
+      MockPort(id: 1, vlans: [], mtu: mtu),
+    ]
+    let bridge = MockBridge(ports: ports, recorder: recorder)
+    let controller = try await MRPController(
+      bridge: bridge,
+      logger: Logger(label: "com.padl.MRPTests.fragment"),
+      timerConfiguration: timerConfiguration
+    )
+    let mvrp = try await MVRPApplication(controller: controller)
+    try await mvrp.didAdd(contextIdentifier: MAPBaseSpanningTreeContext, with: ports)
+    return (controller, mvrp, recorder)
+  }
+
+  // JoinIn for `count` consecutive VIDs from `first`, received on port 0
+  private func _joinVIDs(
+    _ mvrp: MVRPApplication<MockPort>,
+    from first: UInt16 = 1,
+    count: Int,
+    leaveAll: Bool = false
+  ) async throws {
+    let message = Message(
+      attributeType: MVRPAttributeType.vid.rawValue,
+      attributeList: [VectorAttribute(
+        leaveAllEvent: leaveAll ? .LeaveAll : .NullLeaveAllEvent,
+        firstValue: AnyValue(VLAN(vid: first)),
+        attributeEvents: [AttributeEvent](repeating: .JoinIn, count: count),
+        applicationEvents: nil
+      )]
+    )
+    try await mvrp.rx(
+      pdu: MRPDU(protocolVersion: 0, messages: [message]),
+      for: MAPBaseSpanningTreeContext,
+      from: MockPort(id: 0),
+      sourceMacAddress: [0x02, 0x00, 0x00, 0x00, 0x00, 0x0A]
+    )
+  }
+
+  // a set too large for one MRPDU fragments across frames within the MTU, losing no attribute.
+  // 150 VIDs on port 0 MAP-propagate to port 1, whose small MTU forces several PDUs.
+  func testLargeDeclarationFragmentsAcrossPDUs() async throws {
+    let (controller, mvrp, recorder) = try await _makeMVRPWithMTU(50)
+    let count = 150
+    try await _joinVIDs(mvrp, count: count)
+
+    // the applicant paces the propagated declarations across a few tx opportunities
+    let complete = await _waitFor(timeoutMs: 6000) {
+      await Set(_recordedVIDs(recorder, mvrp, port: 1).joined()).count >= count
+    }
+    XCTAssertTrue(complete, "port 1 must transmit all \(count) propagated VIDs")
+
+    let packets = await recorder.txPackets.filter { $0.port == 1 }
+    XCTAssertGreaterThan(packets.count, 1, "an oversized declaration must fragment")
+    for packet in packets {
+      XCTAssertLessThanOrEqual(packet.payload.count, 50, "each PDU must fit the port MTU")
+      let pdu = try packet.payload.withParserSpan { try MRPDU(parsing: &$0, application: mvrp) }
+      for vector in pdu.messages.flatMap(\.attributeList) {
+        XCTAssertLessThanOrEqual(vector.numberOfValues, 0x1FFF, "NumberOfValues is 13-bit")
+      }
+    }
+    let vids = await Set(_recordedVIDs(recorder, mvrp, port: 1).joined())
+    XCTAssertTrue(vids.isSuperset(of: 1...UInt16(count)), "fragmentation must not drop a VID")
+    _ = controller
+  }
+
+  // 150 non-chaining talkers and 150 listeners: every fragment fits 1500 octets and parses alone,
+  // and together they carry every value once, in order
+  func testFragmentMSRPTalkersAndListenersWithinMTU() async throws {
+    let msrp = try await makeMSRP()
+    let talkers = (0..<150).map { AnyValue(_scatteredTalker($0)) }
+    let listeners = (0..<150).map {
+      AnyValue(MSRPListenerValue(
+        streamID: MSRPStreamID(integerLiteral: 0x001B_C50A_CF00_0000 + 2 * UInt64($0))
+      ))
+    }
+    let messages = [
+      Message(
+        attributeType: MSRPAttributeType.talkerAdvertise.rawValue,
+        attributeList: talkers.map {
+          VectorAttribute(
+            leaveAllEvent: .NullLeaveAllEvent, firstValue: $0, attributeEvents: [.JoinIn],
+            applicationEvents: nil
+          )
+        }
+      ),
+      Message(
+        attributeType: MSRPAttributeType.listener.rawValue,
+        attributeList: listeners.map {
+          VectorAttribute(
+            leaveAllEvent: .NullLeaveAllEvent, firstValue: $0, attributeEvents: [.JoinIn],
+            applicationEvents: [MSRPAttributeSubtype.ready.rawValue]
+          )
+        }
+      ),
+    ]
+    let whole = try _serialize(MRPDU(protocolVersion: 0, messages: messages), msrp).count
+    let pdus = try MRPDU.fragment(
+      messages: messages, protocolVersion: 0, hasAttributeListLength: true, maxLength: 1500,
+      oversized: { _ in XCTFail("no vector is oversized") }
+    )
+    XCTAssertGreaterThanOrEqual(pdus.count, Int.ceil(whole, 1500), "\(whole) octets")
+    XCTAssertEqual(try _fragmentValues(pdus, msrp, maxLength: 1500), talkers + listeners)
+  }
+
+  // MVRP vectors fragment at a range of MTUs; 12 octets fits exactly one two-value vector
+  func testFragmentMVRPVectorsWithinMTU() async throws {
+    let mvrp = try await makeMVRP()
+    let messages = [Message(
+      attributeType: MVRPAttributeType.vid.rawValue,
+      attributeList: (1...2047).map {
+        VectorAttribute(
+          leaveAllEvent: .NullLeaveAllEvent, firstValue: AnyValue(VLAN(vid: UInt16(2 * $0))),
+          attributeEvents: [.JoinIn, .Lv], applicationEvents: nil
+        )
+      }
+    )]
+    let expected = (1...2047).flatMap {
+      [AnyValue(VLAN(vid: UInt16(2 * $0))), AnyValue(VLAN(vid: UInt16(2 * $0 + 1)))]
+    }
+    for mtu in [1500, 100, 12] {
+      let pdus = try MRPDU.fragment(
+        messages: messages, protocolVersion: 0, hasAttributeListLength: false, maxLength: mtu,
+        oversized: { _ in XCTFail("no vector is oversized at MTU \(mtu)") }
+      )
+      if mtu == 12 {
+        XCTAssertEqual(pdus.count, 2047, "one vector per exact-fit MRPDU")
+      }
+      XCTAssertEqual(try _fragmentValues(pdus, mvrp, maxLength: mtu), expected, "MTU \(mtu)")
+    }
+  }
+
+  // a declaration that fits one MRPDU is encoded exactly as before
+  func testSmallDeclarationIsOneUnchangedPDU() async throws {
+    let msrp = try await makeMSRP()
+    let domain = MSRPDomainValue(srClassID: .A, srClassPriority: .CA, srClassVID: SR_PVID.vid)
+    let messages = [
+      Message(
+        attributeType: MSRPAttributeType.talkerAdvertise.rawValue,
+        attributeList: [VectorAttribute(
+          leaveAllEvent: .LeaveAll, firstValue: AnyValue(_scatteredTalker(0)),
+          attributeEvents: [.JoinMt, .New], applicationEvents: nil
+        )]
+      ),
+      Message(
+        attributeType: MSRPAttributeType.listener.rawValue,
+        attributeList: [VectorAttribute(
+          leaveAllEvent: .LeaveAll,
+          firstValue: AnyValue(MSRPListenerValue(streamID: MSRPStreamID(0x0001_0000_0000_0001))),
+          attributeEvents: [.JoinIn], applicationEvents: [MSRPAttributeSubtype.ready.rawValue]
+        )]
+      ),
+      Message(
+        attributeType: MSRPAttributeType.domain.rawValue,
+        attributeList: [VectorAttribute(
+          leaveAllEvent: .NullLeaveAllEvent, firstValue: AnyValue(domain),
+          attributeEvents: [.JoinIn], applicationEvents: nil
+        )]
+      ),
+    ]
+    let bytes = try _serialize(MRPDU(protocolVersion: 0, messages: messages), msrp)
+    func fragment(_ maxLength: Int) throws -> [MRPDU] {
+      try MRPDU.fragment(
+        messages: messages, protocolVersion: 0, hasAttributeListLength: true,
+        maxLength: maxLength, oversized: { _ in }
+      )
+    }
+    let pdus = try fragment(1500)
+    XCTAssertEqual(pdus.count, 1)
+    XCTAssertEqual(try _serialize(pdus[0], msrp), bytes)
+    XCTAssertEqual(try fragment(bytes.count).count, 1, "exactly the budget still fits")
+    XCTAssertEqual(try fragment(bytes.count - 1).count, 2)
+  }
+
+  // the per-vector bound: the 13-bit NumberOfValues field and what fits one MRPDU alone
+  func testMaxVectorValuesBounds() {
+    // MVRP: 3 + 4 + 2 + 2 framing leaves 39 octets of ThreePackedEvents
+    XCTAssertEqual(
+      MRPDU.maxVectorValues(
+        firstValueLength: 2, hasSubtype: false, hasAttributeListLength: false, maxLength: 50
+      ),
+      117
+    )
+    // MSRP Listener: 3 + 6 + 2 + 8 framing leaves 81 octets of packed events and subtypes
+    let n = MRPDU.maxVectorValues(
+      firstValueLength: 8, hasSubtype: true, hasAttributeListLength: true, maxLength: 100
+    )
+    XCTAssertLessThanOrEqual(Int.ceil(n, 3) + Int.ceil(n, 4), 81)
+    XCTAssertGreaterThan(Int.ceil(n + 1, 3) + Int.ceil(n + 1, 4), 81)
+    XCTAssertEqual(
+      MRPDU.maxVectorValues(
+        firstValueLength: 6, hasSubtype: false, hasAttributeListLength: false, maxLength: 9000
+      ),
+      Int(VectorHeader.maxNumberOfValues)
+    )
+    XCTAssertEqual(
+      MRPDU.maxVectorValues(
+        firstValueLength: 25, hasSubtype: true, hasAttributeListLength: true, maxLength: 10
+      ),
+      1
+    )
+  }
+
+  // a coalescible run beyond 8191 values splits into vectors the 13-bit field can count, each
+  // FirstValue continuing where the previous vector ended
+  func testLongRunSplitsAtNumberOfValuesLimit() async throws {
+    let recorder = MRPTestRecorder()
+    let ports: Set<MockPort> = [MockPort(id: 0), MockPort(id: 1, mtu: 9000)]
+    let bridge = MockBridge(ports: ports, recorder: recorder)
+    let controller = try await MRPController(
+      bridge: bridge,
+      logger: Logger(label: "com.padl.MRPTests.longRun"),
+      timerConfiguration: MRPTimerConfiguration(leaveTime: .seconds(1), periodicTime: .zero)
+    )
+    let mmrp = try await MMRPApplication(controller: controller)
+    try await mmrp.didAdd(contextIdentifier: MAPBaseSpanningTreeContext, with: ports)
+
+    let base: UInt64 = 0x0100_5E00_0000
+    let count = 8291
+    let first = try MMRPMACValue(macAddress: base.asEUI48())
+    let message = try Message(
+      attributeType: MMRPAttributeType.mac.rawValue,
+      attributeList: [
+        VectorAttribute(
+          leaveAllEvent: .NullLeaveAllEvent, firstValue: AnyValue(first),
+          attributeEvents: [AttributeEvent](repeating: .JoinIn, count: 8191),
+          applicationEvents: nil
+        ),
+        VectorAttribute(
+          leaveAllEvent: .NullLeaveAllEvent,
+          firstValue: AnyValue(first.makeValue(relativeTo: 8191)),
+          attributeEvents: [AttributeEvent](repeating: .JoinIn, count: count - 8191),
+          applicationEvents: nil
+        ),
+      ]
+    )
+    try await mmrp.rx(
+      pdu: MRPDU(protocolVersion: 0, messages: [message]),
+      for: MAPBaseSpanningTreeContext,
+      from: MockPort(id: 0),
+      sourceMacAddress: [0x02, 0x00, 0x00, 0x00, 0x00, 0x0A]
+    )
+
+    @Sendable
+    func firstFrameVectors() async -> [(first: UInt64, count: Int)]? {
+      guard let packet = await recorder.txPackets.first(where: { $0.port == 1 }),
+            let pdu = try? packet.payload.withParserSpan({ input in
+              try MRPDU(parsing: &input, application: mmrp)
+            }) else { return nil }
+      return pdu.messages.filter { $0.attributeType == MMRPAttributeType.mac.rawValue }
+        .flatMap(\.attributeList)
+        .map { ($0.firstValue.index, Int($0.numberOfValues)) }
+    }
+    let sent = await _waitFor(timeoutMs: 10000) { await firstFrameVectors() != nil }
+    XCTAssertTrue(sent, "port 1 must declare the propagated MACs")
+    let vectors = await firstFrameVectors() ?? []
+    XCTAssertEqual(vectors.map(\.count), [8191, count - 8191])
+    XCTAssertEqual(vectors.map(\.first), [base, base + 8191])
+    for packet in await recorder.txPackets where packet.port == 1 {
+      XCTAssertLessThanOrEqual(packet.payload.count, 9000)
+    }
+    _ = controller
+  }
+
+  // a LeaveAll rides only the first MRPDU of each type, so a later fragment cannot return a
+  // registration re-declared by an earlier one to LV
+  func testFragmentKeepsLeaveAllInFirstPDUOfEachType() async throws {
+    let mvrp = try await makeMVRP()
+    let messages = [Message(
+      attributeType: MVRPAttributeType.vid.rawValue,
+      attributeList: (1...40).map {
+        VectorAttribute(
+          leaveAllEvent: .LeaveAll, firstValue: AnyValue(VLAN(vid: UInt16(3 * $0))),
+          attributeEvents: [.JoinIn], applicationEvents: nil
+        )
+      }
+    )]
+    let pdus = try MRPDU.fragment(
+      messages: messages, protocolVersion: 0, hasAttributeListLength: false, maxLength: 64,
+      oversized: { _ in }
+    )
+    XCTAssertGreaterThan(pdus.count, 1)
+    for (n, pdu) in pdus.enumerated() {
+      for vector in pdu.messages.flatMap(\.attributeList) {
+        XCTAssertEqual(vector.leaveAllEvent, n == 0 ? .LeaveAll : .NullLeaveAllEvent, "PDU \(n)")
+      }
+    }
+    XCTAssertEqual(
+      try _fragmentValues(pdus, mvrp, maxLength: 64),
+      (1...40).map { AnyValue(VLAN(vid: UInt16(3 * $0))) }
+    )
+
+    // a bare LeaveAll for a type first seen in a later MRPDU keeps its flag, once
+    let msrp = try await makeMSRP()
+    let domain = MSRPDomainValue(srClassID: .A, srClassPriority: .CA, srClassVID: SR_PVID.vid)
+    let msrpPdus = try MRPDU.fragment(
+      messages: [
+        Message(
+          attributeType: MSRPAttributeType.talkerAdvertise.rawValue,
+          attributeList: (0..<60).map {
+            VectorAttribute(
+              leaveAllEvent: .LeaveAll, firstValue: AnyValue(_scatteredTalker($0)),
+              attributeEvents: [.JoinIn], applicationEvents: nil
+            )
+          }
+        ),
+        Message(
+          attributeType: MSRPAttributeType.domain.rawValue,
+          attributeList: [VectorAttribute(
+            leaveAllEvent: .LeaveAll, firstValue: AnyValue(domain), attributeEvents: [],
+            applicationEvents: nil
+          )]
+        ),
+      ],
+      protocolVersion: 0, hasAttributeListLength: true, maxLength: 1500, oversized: { _ in }
+    )
+    XCTAssertGreaterThan(msrpPdus.count, 1)
+    let domainMessages = msrpPdus.flatMap(\.messages)
+      .filter { $0.attributeType == MSRPAttributeType.domain.rawValue }
+    XCTAssertEqual(domainMessages.count, 1, "one Domain LeaveAll")
+    XCTAssertEqual(domainMessages.first?.attributeList.first?.leaveAllEvent, .LeaveAll)
+    _ = try _fragmentValues(msrpPdus, msrp, maxLength: 1500)
+  }
+
+  // a peer that registered 150 VIDs receives a LeaveAll transmission fragmented at MTU 50: every
+  // registration survives the peer's LeaveTime
+  func testFragmentedLeaveAllKeepsPeerRegistrations() async throws {
+    // what the transmit path packs for a LeaveAll re-declaring VIDs 1...150 at MTU 50
+    let maxValues = MRPDU.maxVectorValues(
+      firstValueLength: 2, hasSubtype: false, hasAttributeListLength: false, maxLength: 50
+    )
+    let vectors = stride(from: 1, through: 150, by: maxValues).map { first in
+      VectorAttribute(
+        leaveAllEvent: .LeaveAll, firstValue: AnyValue(VLAN(vid: UInt16(first))),
+        attributeEvents: [AttributeEvent](
+          repeating: .JoinIn, count: min(maxValues, 151 - first)
+        ),
+        applicationEvents: nil
+      )
+    }
+    let fragments = try MRPDU.fragment(
+      messages: [Message(attributeType: MVRPAttributeType.vid.rawValue, attributeList: vectors)],
+      protocolVersion: 0, hasAttributeListLength: false, maxLength: 50, oversized: { _ in }
+    )
+    XCTAssertGreaterThan(fragments.count, 1, "the LeaveAll transmission fragments")
+
+    let (controller, peer, _) = try await _makeMVRPWithMTU(1500)
+    try await _joinVIDs(peer, count: 150)
+    for fragment in fragments {
+      try await peer.rx(
+        pdu: fragment,
+        for: MAPBaseSpanningTreeContext,
+        from: MockPort(id: 0),
+        sourceMacAddress: [0x02, 0x00, 0x00, 0x00, 0x00, 0x0A]
+      )
+    }
+    // past the peer's LeaveTime (1s), a VID left in LV by a later fragment would be gone
+    try await Task.sleep(for: .milliseconds(1500))
+    var lost = [UInt16]()
+    for vid in UInt16(1)...150 where await !_isVLANRegistered(peer, vid: vid, port: 0) {
+      lost.append(vid)
+    }
+    XCTAssertEqual(lost, [], "a later fragment deregistered an earlier fragment's VIDs")
+    _ = controller
+  }
+
+  // the frames of one transmit opportunity count once against the 10.7.11 rate limit
+  func testFragmentsOfOneOpportunityCountOnceAgainstRateLimit() async throws {
+    // JoinTime 0.6s: at most three opportunities in any 0.9s
+    let (controller, mvrp, recorder) = try await _makeMVRPWithMTU(
+      50,
+      timerConfiguration: MRPTimerConfiguration(
+        joinTime: .milliseconds(600), leaveTime: .seconds(1), periodicTime: .zero
+      )
+    )
+    let clock = ContinuousClock()
+    let start = clock.now
+    try await _joinVIDs(mvrp, count: 150)
+    // sJ from VP, then from AA (10.7.7): two opportunities of two frames each
+    let declared = await _waitFor(timeoutMs: 400) {
+      await recorder.txPackets.count(where: { $0.port == 1 }) >= 4
+    }
+    XCTAssertTrue(declared, "two opportunities of two frames")
+
+    // a third opportunity is still within the limit, however many frames preceded it
+    try await _joinVIDs(mvrp, from: 300, count: 1)
+    let third = await _waitFor(timeoutMs: 300) {
+      await _recordedVIDs(recorder, mvrp, port: 1).contains([300])
+    }
+    XCTAssertTrue(third, "a third opportunity must not wait for the rate-limit window")
+    XCTAssertLessThan(clock.now - start, .milliseconds(900), "the test ran too slowly to judge")
+    // the fourth (sJ from AA for VID 300) is the one the limit defers
+    let frames = await recorder.txPackets.count(where: { $0.port == 1 })
+    XCTAssertEqual(frames, 5)
+    _ = controller
+  }
+
+  // a failed frame does not stop the rest of its opportunity: the first frame of 150 VIDs at MTU
+  // 50 fails, the second (VIDs 118...150) still goes out, and the second opportunity resends both
+  func testFailedFrameDoesNotAbandonRestOfOpportunity() async throws {
+    let (controller, mvrp, recorder) = try await _makeMVRPWithMTU(50)
+    await recorder.setFailTx(port: 1, attempts: [0])
+    try await _joinVIDs(mvrp, count: 150)
+    let sent = await _waitFor(timeoutMs: 1000) {
+      await recorder.txPackets.count(where: { $0.port == 1 }) >= 3
+    }
+    XCTAssertTrue(sent, "the frames after the failed one must still be sent")
+    let frames = await _recordedVIDs(recorder, mvrp, port: 1)
+    XCTAssertEqual(frames.count(where: { $0.first == 118 }), 2, "\(frames.map { $0.first })")
+    XCTAssertEqual(frames.count(where: { $0.first == 1 }), 1, "the failed frame is not recorded")
+    let attempts = await recorder.txAttempts[1]
+    XCTAssertEqual(attempts, 4, "every frame of both opportunities is attempted")
+    _ = controller
+  }
+
+  // an MTU too small for any vector still sends each value, alone, and terminates
+  func testTinyMTUSendsOneValuePerFrame() async throws {
+    let (controller, mvrp, recorder) = try await _makeMVRPWithMTU(8)
+    try await _joinVIDs(mvrp, count: 5)
+    let sent = await _waitFor {
+      await Set(_recordedVIDs(recorder, mvrp, port: 1).joined()).count >= 5
+    }
+    XCTAssertTrue(sent, "port 1 must transmit all five VIDs")
+    let frames = await _recordedVIDs(recorder, mvrp, port: 1)
+    XCTAssertTrue(frames.allSatisfy { $0.count == 1 }, "one VID per frame: \(frames)")
+    XCTAssertEqual(Set(frames.joined()), Set(1...5))
+    _ = controller
+  }
+
+  // 150 talkers whose StreamIDs and destinations do not coalesce exceed one MRPDU: each frame fits
+  // the MTU and parses alone, and together they carry every stream
+  func testScale150ScatteredTalkersFragmentWithinMTU() async throws {
+    let (controller, msrp, recorder) = try await _makeScaleBridge()
+    for i in UInt64(0)..<150 {
+      try await _drive(
+        msrp, port: 0, attributeType: .talkerAdvertise, value: _scatteredTalker(i), event: .JoinIn
+      )
+    }
+    let expected = Set((UInt64(0)..<150).map { 0x001B_C50A_CF00_0000 + 2 * $0 })
+    let complete = await _waitFor(timeoutMs: 5000) {
+      await _transmittedTalkerStreamsAndMaxSize(recorder, msrp).streams.isSuperset(of: expected)
+    }
+    XCTAssertTrue(complete, "all 150 talkers must be serialized to the wire")
+    let frames = await recorder.txPackets.filter { $0.port == 1 }
+    XCTAssertGreaterThan(frames.count, 1, "150 scattered talkers need several MRPDUs")
+    for frame in frames {
+      XCTAssertLessThanOrEqual(frame.payload.count, 1500, "MRPDU exceeds the MTU")
+      let pdu = try frame.payload.withParserSpan { try MRPDU(parsing: &$0, application: msrp) }
+      XCTAssertEqual(try _serialize(pdu, msrp), frame.payload, "every frame parses on its own")
+    }
+    _ = controller
   }
 }
