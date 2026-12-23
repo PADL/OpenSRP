@@ -4,7 +4,7 @@ OpenSRP is an implementation of the 802.1Q SRP suite of protocols: MMRP, MVRP an
 
 OpenSRP supports bridging with the standard Linux kernel interfaces for forwarding entries and traffic control queueing.
 
-OpenSRP is written in Rust. The earlier Swift implementation, which this one was ported from, is on the `swift` branch.
+The original Swift implementation was written by Luke Howard, although Claude was used to fix several bugs in the state machines and MSRP implementation. The Rust translation was also done by Claude.
 
 ## How a stream reservation works
 
@@ -236,13 +236,14 @@ The current test environments consist of:
 
 Kernel patches for the Marvell to support FQTSS and RMU are in the [rpi-6.18.y-xebros-rmu](https://github.com/PADL/linux/tree/rpi-6.18.y-xebros-rmu) branch. Packaging scripts for Ubuntu 24.04.4 can be found in [packaging](packaging/).
 
-Endpoints we are testing include:
+Tested endpoints include:
 
 * MOTU Ultralite AVB (tested with i210, MOCHAbin)
 * MOTU M64 (tested with MOCHAbin)
 * MOTU 16A (2025) (tested with XEBRA, ESPRESSObin, MOCHAbin)
 * macOS AVB stack (tested with i210)
-* XMOS lib\_tsn (tested with XEBRA, ESPRESSObin, MOCHAbin)
+* Lukktone Monitor Two (tested with XEBRA, ESPRESSObin, MOCHAbin)
+* RME AoX-M
 
 Bridges have tested transitively (i.e. as upstream switches):
 
